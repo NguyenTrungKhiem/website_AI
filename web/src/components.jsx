@@ -314,6 +314,9 @@ export function AssetPicker({ kind, label, assets, value, onChange, refresh, sta
             <img src={a.url} alt={a.name} />
             {multiple && isSelected(a.id) && <span className="order-badge">{selectedIds.indexOf(a.id) + 1}</span>}
             {a.fromJobId && <span className="flow-mark" title="Ảnh do Flow tạo lại">✨</span>}
+            {a.kind === 'background' && (a.isCleanedBackground || /^cleaned_bg__|^b[oố]i\s*c[aả]nh\s*s[aạ]ch/i.test(a.name || '')) && (
+              <span className="clean-bg-mark" title={`Bối cảnh đã làm sạch (${a.name}) — dùng lại không cần làm sạch nữa`}>✓ Sạch</span>
+            )}
             {a.productCode && <span className="code-mark" title={`Mã sản phẩm: ${a.productCode}`}>{a.productCode}</span>}
             <button className="zoom-btn" title="Xem ảnh to" onClick={(e) => { e.stopPropagation(); setViewing(a.id); }}>🔍</button>
             <ConfirmButton
@@ -646,6 +649,7 @@ function Lightbox({ asset, selected, onSelect, onClose, onTryOther }) {
             </a>
           )}
           <span className="grow" />
+          <a className="small" href={asset.url} download={asset.name} onClick={(e) => e.stopPropagation()} title={`Tải về: ${asset.name}`}>⬇ Tải file</a>
           {selected ? <span className="ok">✓ Đang dùng</span> : <button onClick={() => onSelect(asset.id)}>✓ Dùng ảnh này</button>}
           {onTryOther && <button className="primary" onClick={onTryOther} title="Trượt qua các ảnh khác và làm sạch lại">🔄 Thử ảnh khác</button>}
         </div>

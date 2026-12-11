@@ -15,6 +15,7 @@ import {
 } from './anh-model-schema.js';
 import { db } from '../db.js';
 import { codedImagesOf, codedImagesStale, ensureCodedImages, productMetaOf } from '../productExport.js';
+import { findExistingCleanedBackground, saveCleanedBackground } from '../cleanedBackgrounds.js';
 
 export {
   SLOT_ORDER,
@@ -81,7 +82,7 @@ export function createModelLookbookWorkflow(gender) {
     },
     options: [
       { key: 'stylePreset', label: 'Phong cách tổng thể (đồng bộ giày & dáng pose)', options: STYLE_PRESETS.map(({ value, label }) => ({ value, label })), default: '' },
-      { key: 'cleanBackground', label: 'Làm sạch bối cảnh trước (bỏ người trong tất cả ảnh bối cảnh)', default: true },
+      { key: 'cleanBackground', label: 'Làm sạch bối cảnh trước (bỏ người; tự bỏ qua nếu ảnh đã là cleaned_bg__ hoặc đã làm sạch trước đó)', default: true },
       ...(isFemale
         ? [{ key: 'autoBag', label: 'AI tự chọn mẫu túi xách phù hợp bỏ vào (khi không nhập ảnh túi)', default: true }]
         : []),
@@ -100,37 +101,65 @@ export function createModelLookbookWorkflow(gender) {
         async run(ctx) {
           const rawBgs = backgroundIdsOf(ctx.inputs);
           if (!rawBgs.length) throw new Error('Thiếu ảnh bối cảnh');
-          const jobs = rawBgs.map((bgId, idx) => {
-            const bgPath = ctx.assetPath(bgId);
+
+          ctx.state.assetIds ||= [];
+          ctx.state.assetFroms ||= [];
+          ctx.state.reused ||= [];
+
+          const jobsToWait = [];
+          rawBgs.forEach((bgId, idx) => {
+            const rawAsset = ctx.asset(bgId);
+            const bgPath = rawAsset?.path || null;
             if (!bgPath) throw new Error(`Ảnh bối cảnh thứ ${idx + 1} không còn trong thư viện`);
+
             const jobKey = rawBgs.length === 1 ? 'background:bg' : `background:bg:${idx}`;
-            return ctx.ensureJob(jobKey, {
+            // Nếu lần chạy này đã tạo job làm sạch cho vị trí idx (vd. đang chạy / thử lại) -> tiếp tục theo dõi job đó
+            const existingJob = ctx.job(jobKey);
+            if (!existingJob) {
+              const cached = findExistingCleanedBackground(rawAsset);
+              if (cached?.asset) {
+                ctx.state.assetIds[idx] = cached.asset.id;
+                ctx.state.assetFroms[idx] = cached.asset.path;
+                ctx.state.reused[idx] = true;
+                return;
+              }
+            }
+
+            const job = ctx.ensureJob(jobKey, {
               type: 'image',
               imagePaths: [bgPath],
               template: ctx.prompt('background'),
               videoLabel: `Bối cảnh sạch${rawBgs.length > 1 ? ` #${idx + 1}` : ''} – ${ctx.assetName(bgId)}`,
               meta: { aspectRatio: '9:16', bgIndex: idx },
             });
+            jobsToWait.push({ job, idx, rawAsset });
           });
-          const status = ctx.waitAll(jobs);
-          if (status !== 'done') return status;
 
-          ctx.state.assetIds ||= [];
-          ctx.state.assetFroms ||= [];
-          jobs.forEach((job, idx) => {
-            if (!job.outputPath || ctx.state.assetFroms[idx] === job.outputPath) return;
-            const att = job.attempts.find((a) => a.outputPath === job.outputPath);
-            const a = ctx.registerAsset(
-              'background',
-              job.outputPath,
-              `Bối cảnh sạch${rawBgs.length > 1 ? ` #${idx + 1}` : ''} – ${ctx.assetName(rawBgs[idx])}`,
-              { flowTitle: att?.flowTitle || null },
-            );
-            ctx.state.assetIds[idx] = a.id;
-            ctx.state.assetFroms[idx] = job.outputPath;
-          });
+          if (jobsToWait.length > 0) {
+            const status = ctx.waitAll(jobsToWait.map((x) => x.job));
+            if (status !== 'done') return status;
+
+            for (const { job, idx, rawAsset } of jobsToWait) {
+              if (!job.outputPath || ctx.state.assetFroms[idx] === job.outputPath) continue;
+              const att = job.attempts.find((a) => a.outputPath === job.outputPath);
+              const a = saveCleanedBackground({
+                sourceAsset: rawAsset,
+                outputPath: job.outputPath,
+                flowTitle: att?.flowTitle || null,
+                runId: ctx.run.id,
+              });
+              ctx.state.assetIds[idx] = a.id;
+              ctx.state.assetFroms[idx] = job.outputPath;
+              ctx.state.reused[idx] = false;
+            }
+          }
+
           ctx.state.assetId = ctx.state.assetIds[0] || null;
           ctx.state.assetFrom = ctx.state.assetFroms[0] || null;
+          const reusedCount = ctx.state.reused.filter(Boolean).length;
+          ctx.state.note = reusedCount > 0
+            ? `Dùng lại ${reusedCount}/${rawBgs.length} bối cảnh sạch đã lưu`
+            : null;
           return 'done';
         },
       },

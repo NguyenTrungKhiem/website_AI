@@ -9,6 +9,7 @@ export const DIRS = {
   sources: path.join(DATA_DIR, 'sources'),
   clips: path.join(DATA_DIR, 'clips'),
   assets: path.join(DATA_DIR, 'assets'),
+  cleanedBackgrounds: path.join(DATA_DIR, 'cleaned-backgrounds'),
   outputs: path.join(DATA_DIR, 'outputs'),
   audio: path.join(DATA_DIR, 'audio'),
   merged: path.join(DATA_DIR, 'merged'),

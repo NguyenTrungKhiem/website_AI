@@ -696,11 +696,49 @@ export function viewRun(run) {
     frameUrl: mediaUrl(run.stages.frame?.path),
     backgroundUrl: bgAsset ? mediaUrl(bgAsset.path) : null,
     background: brief(byKey('background:bg')) || brief(byKey('background:bg:0')) || null, // job sinh ảnh bối cảnh (1 nền hoặc nền #1)
-    // Danh sách tất cả job bối cảnh sạch khi quy trình xoay vòng nhiều bối cảnh
-    backgrounds: Object.entries(active)
-      .filter(([k]) => k === 'background:bg' || k.startsWith('background:bg:'))
-      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
-      .map(([k, j], idx) => ({ key: k, index: idx + 1, ...brief(j) })),
+    // Danh sách tất cả bối cảnh sạch khi quy trình xoay vòng nhiều bối cảnh (gồm cả job vừa làm sạch lẫn ảnh sạch tái sử dụng)
+    backgrounds: (() => {
+      const bgStage = run.stages.background || {};
+      const assetIds = Array.isArray(bgStage.assetIds) && bgStage.assetIds.length
+        ? bgStage.assetIds
+        : (bgStage.assetId ? [bgStage.assetId] : []);
+      const reusedFlags = Array.isArray(bgStage.reused) ? bgStage.reused : [];
+      const jobEntries = Object.entries(active)
+        .filter(([k]) => k === 'background:bg' || k.startsWith('background:bg:'))
+        .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+
+      // Nếu có danh sách reused / assetIds theo chỉ mục -> gộp theo đúng thứ tự bối cảnh
+      const rawBgList = Array.isArray(run.inputs?.backgrounds) && run.inputs.backgrounds.length
+        ? run.inputs.backgrounds
+        : (run.inputs?.background ? [run.inputs.background] : []);
+      const count = Math.max(assetIds.length, jobEntries.length, reusedFlags.length);
+      if (count > 0 && reusedFlags.some(Boolean)) {
+        const items = [];
+        for (let idx = 0; idx < count; idx++) {
+          const key = rawBgList.length <= 1 && idx === 0 ? 'background:bg' : `background:bg:${idx}`;
+          const j = active[key] || (idx === 0 ? active['background:bg'] : null);
+          const a = assetIds[idx] ? db.assets.find((x) => x.id === assetIds[idx]) : null;
+          if (j) {
+            items.push({ key, index: idx + 1, reused: false, assetId: a?.id || null, name: a?.name || j.videoLabel, ...brief(j) });
+          } else if (a) {
+            items.push({
+              key: `reused:${idx}`,
+              index: idx + 1,
+              reused: true,
+              id: null,
+              assetId: a.id,
+              name: a.name,
+              url: mediaUrl(a.path),
+              thumbUrl: mediaUrl(a.path),
+              status: 'done',
+            });
+          }
+        }
+        return items;
+      }
+
+      return jobEntries.map(([k, j], idx) => ({ key: k, index: idx + 1, reused: false, ...brief(j) }));
+    })(),
     turnaround: brief(byKey('turnaround:sheet')) || null, // Fashion V2V: job sinh ảnh vóc dáng 16:9
     jobIds: jobs.map((j) => j.id),
     merge: merge ? { id: merge.id, status: merge.status, url: mediaUrl(merge.outputPath), thumbUrl: mediaUrl(merge.thumbPath), error: merge.error } : null,

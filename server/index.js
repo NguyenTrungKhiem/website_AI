@@ -27,6 +27,7 @@ import { fetchShopeeOffer, testAffiliateCookie, affiliateStatus, showAffiliateBr
 import { describeRates } from './shopeeOffer.js';
 import { closeGeminiBrowser, geminiWebStatus, showGeminiWindow, DEFAULT_GEMINI_WEB_URL } from './geminiWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
+import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -531,9 +532,23 @@ app.post('/api/assets', upload.single('file'), wrap(async (req, res) => {
   const id = newId();
   let ext = path.extname(req.file.filename).toLowerCase();
   if (['.jfif', '.jif', '.jpe'].includes(ext)) ext = '.jpg';
-  const dest = path.join(DIRS.assets, id + ext);
+  const isCleanedBg = kind === 'background' && isCleanedBackgroundFilename(req.file.originalname);
+  let dest = path.join(DIRS.assets, id + ext);
+  let assetName = req.file.originalname;
+  if (isCleanedBg) {
+    const target = uniqueCleanedBgUploadPath(req.file.originalname, ext);
+    dest = target.filePath;
+    assetName = target.fileName;
+  }
   fs.renameSync(req.file.path, dest);
-  const a = { id, kind, name: req.file.originalname, path: dest, createdAt: Date.now() };
+  const a = {
+    id,
+    kind,
+    name: assetName,
+    path: dest,
+    createdAt: Date.now(),
+    ...(isCleanedBg ? { isCleanedBackground: true } : {}),
+  };
   // Ảnh MẶT SAU tải từ máy: backOf = id ảnh mặt trước (nếu có) -> gắn với ảnh đó và mang theo mã / metadata sản phẩm;
   // isBackView -> không hiện lẫn trong các ô chọn ảnh mặt trước
   const front = req.body.backOf ? db.assets.find((x) => x.id === req.body.backOf) : null;
@@ -819,7 +834,18 @@ app.post('/api/assets/:id/copy', wrap(async (req, res) => {
   const dest = path.join(DIRS.assets, id + path.extname(a.path));
   fs.copyFileSync(a.path, dest);
   // Giữ metadata sản phẩm (nếu có) để ảnh sao chép vẫn mang tên / giá / link Shopee
-  const copy = { id, kind, name: a.name, path: dest, createdAt: Date.now(), fromAssetId: a.id, flowTitle: a.flowTitle || null, product: a.product ? structuredClone(a.product) : undefined };
+  const isCleanedBg = kind === 'background' && isCleanedBackgroundAsset(a);
+  const copy = {
+    id,
+    kind,
+    name: a.name,
+    path: dest,
+    createdAt: Date.now(),
+    fromAssetId: a.id,
+    flowTitle: a.flowTitle || null,
+    product: a.product ? structuredClone(a.product) : undefined,
+    ...(isCleanedBg ? { isCleanedBackground: true, cleanedFromAssetId: a.cleanedFromAssetId || null, cleanedFromName: a.cleanedFromName || null } : {}),
+  };
   db.assets.unshift(copy);
   save();
   res.json({ ...copy, url: mediaUrl(dest) });

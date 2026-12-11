@@ -1685,7 +1685,7 @@ function RunCard({ run: r, state, refresh, go }) {
         ))}
       </div>
 
-      {(r.frameUrl || bgJob || r.backgrounds?.length > 1 || trJob || r.backgroundUrl || r.merge?.url) && (
+      {(r.frameUrl || bgJob || r.backgrounds?.length > 0 || trJob || r.backgroundUrl || r.merge?.url) && (
         <div className="row" style={{ flexWrap: 'wrap' }}>
           {r.frameUrl && <figure className="mini"><img src={r.frameUrl} alt="" /><figcaption>Khung hình gốc</figcaption></figure>}
           {trJob && (
@@ -1697,8 +1697,19 @@ function RunCard({ run: r, state, refresh, go }) {
             </div>
           )}
           {r.anchorUrl && <figure className="mini"><img src={r.anchorUrl} alt="" /><figcaption>Mặt đã render (đoạn 1) làm mẫu cho đoạn sau</figcaption></figure>}
-          {r.backgrounds?.length > 1 ? (
+          {(r.backgrounds?.length > 1 || r.backgrounds?.some((b) => b.reused)) ? (
             r.backgrounds.map((bgItem) => {
+              if (bgItem.reused) {
+                return (
+                  <figure key={bgItem.key} className="mini" title={bgItem.name || 'Bối cảnh sạch dùng lại'}>
+                    <img src={bgItem.url || bgItem.thumbUrl} alt={bgItem.name || ''} />
+                    <figcaption>
+                      ✓ Bối cảnh sạch{r.backgrounds.length > 1 ? ` #${bgItem.index}` : ''} (dùng lại)
+                      {bgItem.name && <small className="muted" style={{ display: 'block', wordBreak: 'break-all' }}>{bgItem.name}</small>}
+                    </figcaption>
+                  </figure>
+                );
+              }
               const j = jobs.find((x) => x.id === bgItem.id);
               return j ? (
                 <div key={bgItem.key} className="stack bg-job">
