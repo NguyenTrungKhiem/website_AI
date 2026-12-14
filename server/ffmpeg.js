@@ -471,30 +471,68 @@ export function overlayBadge(opts) {
 }
 
 /**
- * Đè nhiều PNG khung mã sản phẩm (1..N) lên cùng 1 ảnh kết quả trong 1 lệnh ffmpeg duy nhất.
- * badges = [{ file, x, y, frameWidth }, ...]
+ * Đè nhiều PNG (1..N khung mã sản phẩm + logo thương hiệu) lên cùng 1 ảnh kết quả trong 1 lệnh ffmpeg duy nhất.
+ * badges = [{ file, x, y, frameWidth, targetWidth?, opacity? }, ...]
+ * delogoBox = { x, y, w, h } (tuỳ chọn): xoá mờ ngôi sao Gemini ở góc phải dưới trước khi đè logo trong suốt lên trên.
  */
-export function buildOverlayBadgesArgs({ src, badges = [], dest, width }) {
+export function buildOverlayBadgesArgs({ src, badges = [], dest, width, height = 0, delogoBox = null }) {
   const valid = (badges || []).filter((b) => b?.file);
-  if (!valid.length) throw new Error('Không có khung mã để in lên ảnh');
-  if (valid.length === 1) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+
+  let clampedDelogo = null;
+  if (delogoBox && w >= 16 && h >= 16) {
+    const dw = Math.min(Math.max(2, Math.round(Number(delogoBox.w) || 0)), w - 4);
+    const dh = Math.min(Math.max(2, Math.round(Number(delogoBox.h) || 0)), h - 4);
+    const dx = Math.max(1, Math.min(w - dw - 2, Math.round(Number(delogoBox.x) || 0)));
+    const dy = Math.max(1, Math.min(h - dh - 2, Math.round(Number(delogoBox.y) || 0)));
+    if (dw >= 2 && dh >= 2 && dx >= 1 && dy >= 1 && dx + dw <= w - 1 && dy + dh <= h - 1) {
+      clampedDelogo = { x: dx, y: dy, w: dw, h: dh };
+    }
+  }
+
+  if (!valid.length && !clampedDelogo) throw new Error('Không có khung mã để in lên ảnh');
+  if (
+    valid.length === 1
+    && !clampedDelogo
+    && !(Number(valid[0].targetWidth) > 0)
+    && !(Number(valid[0].opacity) > 0 && Number(valid[0].opacity) < 0.99)
+  ) {
     const b = valid[0];
     return buildOverlayBadgeArgs({ src, badge: b.file, dest, x: b.x, y: b.y, frameWidth: b.frameWidth, width });
   }
-  const w = Number(width);
+
   const args = ['-y', '-i', src];
   const filters = [];
+  if (clampedDelogo) {
+    filters.push(`[0:v]format=rgb24,delogo=x=${clampedDelogo.x}:y=${clampedDelogo.y}:w=${clampedDelogo.w}:h=${clampedDelogo.h}[base0]`);
+  }
   valid.forEach((b, i) => {
     args.push('-i', b.file);
     const inIdx = i + 1;
+    const tw = Number(b.targetWidth);
     const fw = Number(b.frameWidth);
-    const prep = fw > 0 && w > 0 && Math.abs(fw - w) > 1
-      ? `[${inIdx}:v]format=rgba,scale=trunc(iw*${w}/${fw}/2)*2:-2[b${i}]`
-      : `[${inIdx}:v]format=rgba[b${i}]`;
-    filters.push(prep);
+    let chain = `[${inIdx}:v]format=rgba`;
+    if (tw > 0) {
+      const evenW = Math.max(16, Math.round(tw / 2) * 2);
+      chain += `,scale=${evenW}:-2`;
+    } else if (fw > 0 && w > 0 && Math.abs(fw - w) > 1) {
+      chain += `,scale=trunc(iw*${w}/${fw}/2)*2:-2`;
+    }
+    const op = Number(b.opacity);
+    if (Number.isFinite(op) && op > 0 && op < 0.99) {
+      chain += `,colorchannelmixer=aa=${Math.min(1, Math.max(0.05, op)).toFixed(2)}`;
+    }
+    filters.push(`${chain}[b${i}]`);
   });
+
+  if (!valid.length) {
+    args.push('-filter_complex', filters.join(';'), '-map', '[base0]', '-frames:v', '1', dest);
+    return args;
+  }
+
   valid.forEach((b, i) => {
-    const baseIn = i === 0 ? '0:v' : `v${i - 1}`;
+    const baseIn = i === 0 ? (clampedDelogo ? 'base0' : '0:v') : `v${i - 1}`;
     const outTag = i === valid.length - 1 ? 'v' : `v${i}`;
     filters.push(
       `[${baseIn}][b${i}]overlay=x='max(0,min(W-overlay_w,W*${badgeRatio(b.x, 0.5)}-overlay_w/2))':y='max(0,min(H-overlay_h,H*${badgeRatio(b.y, 0.12)}-overlay_h/2))':format=auto[${outTag}]`,

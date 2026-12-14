@@ -169,6 +169,22 @@ try {
     assert.match(pFem4, /image 6 = the background scene/i);
     assert.doesNotMatch(pFem4, /NO OUTERWEAR \/ NO JACKET/);
     assert.match(pFem4, /Use ONLY the exact handbag from image 5/i);
+
+    // Xoay vòng dáng pose linh hoạt cho 5 bộ (Nữ & Nam đều có 5 dáng khác nhau)
+    const extractPose = (p) => (p.match(/POSE \(Look #\d+[^\n]*/)?.[0] || '');
+    const femPoses = [0, 1, 2, 3, 4].map((outfitIndex) =>
+      extractPose(buildDynamicRenderPrompt({ gender: 'female', items: { dress: dress1.id }, autoBag: true, outfitIndex }))
+    );
+    assert.equal(new Set(femPoses).size, 5, '5 slide Nữ phải có 5 dáng pose khác nhau');
+
+    const femNoBag = buildDynamicRenderPrompt({ gender: 'female', items: { dress: dress1.id }, autoBag: false, outfitIndex: 1 });
+    assert.match(femNoBag, /HANDBAG: Do NOT add any handbag/i);
+    assert.doesNotMatch(extractPose(femNoBag), /handbag/i);
+
+    const malePoses = [0, 1, 2, 3, 4].map((outfitIndex) =>
+      extractPose(buildDynamicRenderPrompt({ gender: 'male', items: { top: top1.id }, outfitIndex }))
+    );
+    assert.equal(new Set(malePoses).size, 5, '5 slide Nam phải có 5 dáng pose khác nhau');
   });
 
   // Test 3: Default Multi-Badge Layout & Real FFmpeg overlayBadges()
@@ -268,6 +284,34 @@ try {
 
     assert.equal(savedRows.length, 5);
     assert.equal(runMulti.badgePrefs.style, 'boutique_female');
+    assert.equal(runMulti.badgePrefs.frame, 'laurel_wreath');
+    assert.equal(runMulti.badgePrefs.tone, 'light');
+
+    // Lưu & đọc bộ font chữ ký Laurel + khung hoa lá / không khung + tông màu
+    saveRunProducts(runMulti, { o1__top: { code: 'AO_01' } }, {
+      badgePrefs: { style: 'laurel_script', frame: 'botanical_corners', tone: 'champagne', softCase: true, showSlotPrefix: true },
+    });
+    assert.deepEqual(runMulti.badgePrefs, {
+      style: 'laurel_script',
+      frame: 'botanical_corners',
+      tone: 'champagne',
+      softCase: true,
+      showSlotPrefix: true,
+    });
+    saveRunProducts(runMulti, { o1__top: { code: 'AO_01' } }, {
+      badgePrefs: { style: 'great_vibes', frame: 'none', tone: 'ink', softCase: false, showSlotPrefix: false },
+    });
+    assert.deepEqual(runMulti.badgePrefs, {
+      style: 'great_vibes',
+      frame: 'none',
+      tone: 'ink',
+      softCase: false,
+      showSlotPrefix: false,
+    });
+    // Khôi phục lại để các bước test sau kiểm tra đúng luồng cũ
+    saveRunProducts(runMulti, { o1__top: { code: 'AO_01' } }, {
+      badgePrefs: { style: 'boutique_female', frame: 'laurel_wreath', tone: 'light', softCase: true, showSlotPrefix: true },
+    });
 
     // Chặn mã trùng giữa 2 SẢN PHẨM KHÁC NHAU
     assert.throws(() => saveRunProducts(runMulti, {
@@ -397,6 +441,113 @@ try {
     cancelRun(runLegacyCreate);
     deleteRun(runMale);
     deleteRun(runLegacyCreate);
+  });
+
+  // Test 7: Brand logo overlay (ảnh logo PNG + xoá sao Gemini + chế độ chỉ logo + lưu mặc định cho run mới)
+  await test('7. Brand logo overlay with Gemini delogo, logo-only mode, stale invalidation & default inheritance', async () => {
+    const baseImg = path.join(DIRS.outputs, 'logo-base.png');
+    await makeTestPng(baseImg, { width: 720, height: 1280, color: '#445566' });
+    const logoPath = path.join(DIRS.assets, 'shop-logo.png');
+    await execFileAsync(ffmpegPath, [
+      '-y', '-f', 'lavfi', '-i', 'color=c=#ffd700@0.75:s=240x120:r=1,format=rgba', '-frames:v', '1', logoPath,
+    ]);
+    const logoAsset = { id: 'logo_shop', kind: 'logo', name: 'Shop Butterfly Logo', path: logoPath, createdAt: Date.now() };
+    db.assets.push(logoAsset);
+
+    const jobLogo = { id: 'j_logo', status: 'done', outputPath: baseImg, thumbPath: baseImg, attempts: [{ n: 1, outputPath: baseImg }] };
+    db.jobs.push(jobLogo);
+
+    const runLogo = {
+      id: 'run_logo',
+      workflow: 'anh-model',
+      inputs: {
+        model: modelF.id,
+        backgrounds: [bg1.id],
+        modelOutfits: [{ id: 'o_l1', items: { dress: dress1.id } }],
+      },
+      stages: { _jobs: { 'render:0:o_l1': jobLogo.id } },
+      products: {},
+    };
+    db.runs.push(runLogo);
+
+    // 7a. Chế độ CHỈ LOGO (chưa đặt mã sản phẩm) -> vẫn wanted=true, in logo + xoá mờ sao Gemini bằng FFmpeg thật
+    saveRunProducts(runLogo, {}, {
+      badgePrefs: {
+        style: 'laurel_script',
+        frame: 'laurel_wreath',
+        tone: 'light',
+        softCase: true,
+        showSlotPrefix: true,
+        brandLogo: {
+          enabled: true,
+          type: 'image',
+          assetId: logoAsset.id,
+          x: 0.905,
+          y: 0.95,
+          scale: 1.1,
+          opacity: 0.95,
+          coverGemini: true,
+        },
+      },
+      saveBrandLogoDefault: true,
+    });
+    assert.equal(db.settings.lookbookBrandLogo?.enabled, true);
+    assert.equal(db.settings.lookbookBrandLogo?.assetId, logoAsset.id);
+
+    let ci = codedImagesOf(runLogo);
+    assert.equal(ci.length, 1);
+    assert.equal(ci[0].wanted, true, 'chỉ bật logo vẫn tạo ảnh đầu ra');
+    assert.equal(ci[0].hasLogo, true);
+    assert.equal(ci[0].stale, true);
+
+    await ensureCodedImages(runLogo);
+    ci = codedImagesOf(runLogo);
+    assert.equal(ci[0].stale, false);
+    assert.equal(ci[0].current?.hasLogo, true);
+    assert.equal(fs.existsSync(ci[0].current.path), true);
+    const outProbe = await probe(ci[0].current.path);
+    assert.equal(outProbe.width, 720);
+    assert.equal(outProbe.height, 1280);
+
+    // 7b. Kéo đổi vị trí logo -> đánh dấu stale ngay lập tức
+    saveRunProducts(runLogo, {}, {
+      badgePrefs: {
+        brandLogo: { enabled: true, type: 'image', assetId: logoAsset.id, x: 0.85, y: 0.92, scale: 1.1, opacity: 0.95, coverGemini: true },
+      },
+    });
+    assert.equal(codedImagesOf(runLogo)[0].stale, true);
+
+    // 7c. Thêm mã sản phẩm + in chung mã + logo trong 1 lệnh FFmpeg
+    saveRunProducts(runLogo, {
+      o_l1__dress: { code: 'VAY_77', badge: { x: 0.5, y: 0.11, scale: 1, png: TINY_PNG_DATA_URL, frameWidth: 720 } },
+    });
+    await ensureCodedImages(runLogo);
+    ci = codedImagesOf(runLogo);
+    assert.equal(ci[0].stale, false);
+    assert.deepEqual(ci[0].codes, ['VAY_77']);
+    assert.equal(ci[0].current?.hasLogo, true);
+
+    // 7d. Tắt logo và xoá mã -> stale để dọn file coded-*.png cũ
+    saveRunProducts(runLogo, { o_l1__dress: { code: '' } }, {
+      badgePrefs: { brandLogo: { enabled: false, type: 'image', assetId: logoAsset.id } },
+    });
+    assert.equal(codedImagesOf(runLogo)[0].wanted, false);
+    assert.equal(codedImagesOf(runLogo)[0].stale, true);
+    await ensureCodedImages(runLogo);
+    assert.equal(codedImagesOf(runLogo)[0].stale, false);
+    assert.equal(codedImagesOf(runLogo)[0].current, null);
+
+    // 7e. Tạo run mới via createRun -> tự kế thừa db.settings.lookbookBrandLogo
+    db.settings.engine = 'mock';
+    const inheritedRun = createRun({
+      workflowId: 'anh-model',
+      inputs: { model: modelF.id, backgrounds: [bg1.id], modelOutfits: [{ id: 'o_new', items: { dress: dress1.id } }] },
+      options: { cleanBackground: false },
+    });
+    const vmNew = viewRun(inheritedRun);
+    assert.equal(vmNew.brandLogoEnabled, true);
+    cancelRun(inheritedRun);
+    deleteRun(inheritedRun);
   });
 
   const failed = results.filter((r) => !r.ok);

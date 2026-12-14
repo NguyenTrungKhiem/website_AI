@@ -131,7 +131,9 @@ export async function applyFlowVideoToJob(job) {
   const attemptN = Math.max(0, ...job.attempts.map((a) => a.n)) + 1;
   const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attemptN}.${isImage ? 'png' : 'mp4'}`);
   let flowSrc = null;
-  const res = await flow.downloadLatestFromFlow(outputFile, isImage ? 'image' : 'video', (src) => { flowSrc = src; }, { imageQuality: job.meta?.imageQuality || null });
+  const res = await flow.downloadLatestFromFlow(outputFile, isImage ? 'image' : 'video', (src) => { flowSrc = src; }, {
+    imageQuality: isImage ? flow.resolveDownloadImageQuality({ jobQuality: job.meta?.imageQuality || null }) : null,
+  });
   const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
   await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});
 
@@ -242,6 +244,8 @@ async function run(job) {
   const settings = {
     ...db.settings,
     ...(job.meta?.aspectRatio ? { aspectRatio: job.meta.aspectRatio } : {}),
+    ...(job.meta?.flowImageModel ? { flowImageModel: job.meta.flowImageModel } : {}),
+    ...(job.meta?.flowImageQuality ? { flowImageQuality: job.meta.flowImageQuality } : {}),
     ...(job.meta?.flowVideoModel ? { flowVideoModel: job.meta.flowVideoModel } : {}),
     ...(job.meta?.flowDuration ? { flowDuration: job.meta.flowDuration } : {}),
     ...(job.meta?.flowResolution ? { flowResolution: job.meta.flowResolution } : {}),
@@ -250,8 +254,19 @@ async function run(job) {
     ...(job.meta?.isFramesMode ? { isFramesMode: job.meta.isFramesMode } : {}),
   };
   const isCancelled = () => cancelledJobs.has(job.id);
-  // meta.imageQuality ('2K' | '4K'): job ảnh tải bản Flow phóng to thay vì ảnh gốc 1K (vd. quy trình Ảnh model mặc đồ)
-  const input = { settings, prompt: finalPrompt, video: job.videoPath, images, flowRefs, outputFile, log, onResult, isCancelled, imageQuality: job.meta?.imageQuality || null };
+  // Mọi job ảnh khi tải về đều ưu tiên chất lượng 2K (hoặc 4K nếu meta yêu cầu), bất kể dùng Nano Banana 3 hay Nano Banana 2.1
+  const input = {
+    settings,
+    prompt: finalPrompt,
+    video: job.videoPath,
+    images,
+    flowRefs,
+    outputFile,
+    log,
+    onResult,
+    isCancelled,
+    imageQuality: isImage ? flow.resolveDownloadImageQuality({ jobQuality: job.meta?.imageQuality || null }) : null,
+  };
   try {
     let result;
     const prev = job.attempts.filter((a) => a !== attempt).at(-1);

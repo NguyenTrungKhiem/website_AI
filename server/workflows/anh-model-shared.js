@@ -201,6 +201,7 @@ export function createModelLookbookWorkflow(gender) {
               outfitStyle: outfit.style || '',
               autoBag,
               baseTemplate,
+              outfitIndex: i,
             });
             const mainSlot = presentSlots[0];
             const mainAssetId = outfit.legacyAssetId || outfit.items[mainSlot];
@@ -289,10 +290,13 @@ export function createModelLookbookWorkflow(gender) {
         });
       }
 
-      const st = run.stages?.badge;
-      if (st && st.status !== 'pending' && st.status !== 'running' && codedImagesStale(run)) {
-        st.status = 'pending';
-        changed = true;
+      if (codedImagesStale(run)) {
+        run.stages ||= {};
+        const st = (run.stages.badge ||= { status: 'pending' });
+        if (st.status !== 'pending' && st.status !== 'running') {
+          st.status = 'pending';
+          changed = true;
+        }
       }
       return changed;
     },

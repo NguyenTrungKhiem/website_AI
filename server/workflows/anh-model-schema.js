@@ -204,6 +204,50 @@ function garmentRoleInstruction(gender, slot, imgNum, items) {
   }
 }
 
+export const FEMALE_LOOKBOOK_POSES = [
+  {
+    withBag: 'upright front-facing street-lookbook pose resting weight on the back leg with the other foot stepped slightly forward to lengthen the leg line, relaxed shoulders, one hand lightly brushing a strand of hair beside the ear and the other holding the handbag strap naturally at her side, warm engaging smile at the camera.',
+    noBag: 'upright front-facing street-lookbook pose resting weight on the back leg with the other foot stepped slightly forward to lengthen the leg line, relaxed shoulders, one hand lightly brushing a strand of hair beside the ear and the other arm relaxed gracefully along her hip without covering the garment, warm engaging smile at the camera.',
+  },
+  {
+    withBag: 'dynamic mid-stride street-walk pose moving gently forward at a slight angle so the skirt or dress hem flows naturally in motion, handbag carried on her forearm clear of the torso, head turned smoothly toward the camera with a bright candid smile.',
+    noBag: 'dynamic mid-stride street-walk pose moving gently forward at a slight angle so the skirt or dress hem flows naturally in motion, arms swinging softly and naturally clear of the waist, head turned smoothly toward the camera with a bright candid smile.',
+  },
+  {
+    withBag: 'poised 3/4 street-lookbook turn highlighting a soft feminine S-curve waist: torso angled ~25 degrees with chin over the front shoulder looking at the lens, one hand gently resting near her collarbone or neckline detail and the other carrying the handbag neatly at side-hip level.',
+    noBag: 'poised 3/4 street-lookbook turn highlighting a soft feminine S-curve waist: torso angled ~25 degrees with chin over the front shoulder looking at the lens, one hand gently resting near her collarbone or neckline detail and the other lightly smoothing along her waist.',
+  },
+  {
+    withBag: 'relaxed café-editorial weight shift resting softly onto one hip with the opposite foot lightly pointed forward, handbag strap slung comfortably over one shoulder keeping the front silhouette unobstructed, gentle playful head tilt and warm natural smile.',
+    noBag: 'relaxed café-editorial weight shift resting softly onto one hip with the opposite foot lightly pointed forward, one hand resting lightly on the waist curve and the other relaxed softly at her side, gentle playful head tilt and warm natural smile.',
+  },
+  {
+    withBag: 'candid half-turn editorial stance (showing fluid side silhouette and back-skirt/panel drape while keeping full face clearly toward camera), one hand holding the handbag handle behind the hip and the other lightly grazing the outer edge of the skirt or hem, radiant natural expression.',
+    noBag: 'candid half-turn editorial stance (showing fluid side silhouette and drape while keeping full face clearly toward camera), fingers of one hand lightly lifting or grazing the side hem of the outfit to show fabric movement, radiant natural expression.',
+  },
+  {
+    withBag: 'polished upright boutique showcase pose standing tall facing front with knees neatly angled, holding a mini handbag effortlessly in front of her thigh with one hand while the other arm drapes softly at her side, calm confident magazine look.',
+    noBag: 'polished upright boutique showcase pose standing tall facing front with knees neatly angled, both arms relaxed gracefully with one hand tucked lightly into pocket or along the waistband line without hiding garment details, calm confident magazine look.',
+  },
+];
+
+export const MALE_LOOKBOOK_POSES = [
+  'confident Korean menswear lookbook pose standing tall angled ~15 degrees toward the camera, weight resting cleanly on one leg, one hand casually tucked into trouser pocket and the other arm relaxed naturally at his side, calm composed gaze.',
+  'natural candid street-walk pose captured mid-stride coming slightly toward the lens, shoulders broad and relaxed, arms moving effortlessly at his sides to show the clean drape and movement of the outfit.',
+  'editorial 3/4 stance angled ~25 degrees with face looking directly toward the camera, one hand casually adjusting the sleeve cuff, collar or jacket lapel while keeping the chest and torso unobstructed.',
+  'relaxed urban lookbook pause shifting weight effortlessly onto one hip with feet spaced naturally shoulder-width apart, fingers lightly resting near the belt line or side pocket, relaxed approachable half-smile.',
+  'crisp front-angled runway stance with chin slightly lifted, shoulders level and upright, thumbs loosely hooked near front pocket edges or jacket hem, clean modern proportions.',
+  'candid half-turn look-back pose stepping naturally forward while glancing smoothly toward the lens, keeping the full garment silhouette crisp from head to shoes without slouching.',
+];
+
+export function pickLookbookPose(gender = 'female', outfitIndex = 0, { hasBag = true } = {}) {
+  const isFemale = gender === 'female';
+  const idx = ((Math.floor(Number(outfitIndex) || 0) % 6) + 6) % 6;
+  if (!isFemale) return MALE_LOOKBOOK_POSES[idx % MALE_LOOKBOOK_POSES.length];
+  const entry = FEMALE_LOOKBOOK_POSES[idx % FEMALE_LOOKBOOK_POSES.length];
+  return hasBag ? entry.withBag : entry.noBag;
+}
+
 export function buildDynamicRenderPrompt({
   gender = 'female',
   items = {},
@@ -211,6 +255,7 @@ export function buildDynamicRenderPrompt({
   outfitStyle = '',
   autoBag = true,
   baseTemplate = '',
+  outfitIndex = 0,
 }) {
   const presentSlots = SLOT_ORDER.filter((k) => items[k]);
   const isFemale = gender === 'female';
@@ -285,11 +330,10 @@ export function buildDynamicRenderPrompt({
     handbagBlock = 'HANDBAG: Do NOT add any handbag or purse.';
   }
 
-  const poseBlock = isFemale
-    ? (items.dress && !items.top
-      ? 'POSE: Confident, graceful, upright front-facing street-lookbook pose that flatters her taller silhouette and dress line: weight resting on one leg with the other foot stepped slightly forward or gently turned toward camera to naturally lengthen the leg line, soft S-curve waist, relaxed shoulders, one hand lightly touching hair, collar or waist and the other naturally holding the handbag strap at her side, warm engaging smile looking directly at the camera. Vary pose naturally between renders, never a stiff catalogue stance.'
-      : 'POSE: Polished, upright tall street-lookbook pose facing the camera: poised elongated posture, one foot stepped slightly forward toward the camera to lengthen the leg line, relaxed shoulders, one hand gently touching hair/collar/waist and the other holding the handbag strap cleanly at her side without hiding the outfit, slight gentle head tilt, warm confident smile. Vary stance naturally between renders while keeping full body visible.')
-    : 'POSE: Natural, confident, masculine Korean menswear lookbook pose (never stiff, never feminine): upright relaxed shoulders, weight casually on one leg, torso angled 15–25° while face looks naturally toward camera, one hand casually in pocket or lightly adjusting jacket lapel/hem, easy natural stride. Vary pose slightly between renders.';
+  const hasBag = isFemale && (!!items.bag || autoBag !== false);
+  const lookNo = Math.max(1, (Math.floor(Number(outfitIndex) || 0) + 1));
+  const poseText = pickLookbookPose(gender, outfitIndex, { hasBag });
+  const poseBlock = `POSE (Look #${lookNo} — flexible natural variety): ${poseText} Keep every outfit detail unobstructed and maintain natural, expressive movement distinct from other slides.`;
 
   const presetText = [STYLE_MAP[stylePreset] || '', outfitStyle || ''].filter(Boolean).join('. ');
   const vibeBlock = presetText ? `\nSTYLING VIBE: ${presetText}.\n` : '';

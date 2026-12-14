@@ -6,7 +6,8 @@ import { createJob, createImportJob, retryJob, cancelJob, applyFlowVideoToJob, s
 import { createMerge, mergeSettledHooks } from '../merge.js';
 import { frameAt } from '../ffmpeg.js';
 import { WORKFLOWS } from './index.js';
-import { runHasProducts, productInputsOf, productItemsOf, codedImagesOf } from '../productExport.js';
+import { runHasProducts, productInputsOf, productItemsOf, codedImagesOf, badgePrefsOf, defaultBrandLogoPrefs } from '../productExport.js';
+import { commitBackgroundUsage } from '../lookbookAutoSetup.js';
 import fs from 'node:fs';
 
 export function createRun({ workflowId, sourceId, clipIds = [], inputs = {}, clipInputs = {}, options = {}, prompts = {} }) {
@@ -78,6 +79,7 @@ export function createRun({ workflowId, sourceId, clipIds = [], inputs = {}, cli
     Object.entries(wf.prompts).map(([k, p]) => [k, (customPromptFor(k) ?? '').trim() || p.text])
   );
 
+  const dfltLogo = productInputsOf(workflowId) ? defaultBrandLogoPrefs() : null;
   const run = {
     id: newId(),
     workflow: workflowId,
@@ -87,6 +89,7 @@ export function createRun({ workflowId, sourceId, clipIds = [], inputs = {}, cli
     clipInputs: perClip,
     options: opts,
     prompts: frozen,
+    ...(dfltLogo?.enabled ? { badgePrefs: { brandLogo: dfltLogo } } : {}),
     status: 'running',
     stage: null,
     error: null,
@@ -95,6 +98,9 @@ export function createRun({ workflowId, sourceId, clipIds = [], inputs = {}, cli
     finishedAt: null,
   };
   db.runs.unshift(run);
+  if (workflowId === 'anh-model' || workflowId === 'anh-model-nam') {
+    commitBackgroundUsage(workflowId, cleanInputs.backgrounds || (cleanInputs.background ? [cleanInputs.background] : []));
+  }
   save();
   advance(run);
   return run;
@@ -647,9 +653,10 @@ export function viewRun(run) {
     productMode: productInputsOf(run.workflow)?.mode || null,
     productItemCount: productItemsOf(run).filter((i) => i.assetId).length,
     productCount: Object.values(run.products || {}).filter((p) => p?.code).length,
+    brandLogoEnabled: !!badgePrefsOf(run)?.brandLogo?.enabled,
     anchorUrl: mediaUrl(run.stages.motion?.anchorPath), // khung mặt đã render của đoạn 1 (Thay trang phục)
     // Ảnh kết quả của quy trình chỉ làm ảnh (key "render:…"): job + ảnh đã lưu vào thư viện (nếu có) + các mã sản phẩm của bộ
-    // và bản đã in đủ mã (codedUrl; codedStale = mã / vị trí / kiểu chữ đổi, chưa in lại)
+    // và bản đã in đủ mã / logo thương hiệu (codedUrl; codedStale = mã / vị trí / kiểu chữ / logo đổi, chưa in lại)
     outputs: Object.entries(active)
       .filter(([k]) => k.startsWith('render:'))
       .map(([k, j]) => {
@@ -667,6 +674,8 @@ export function viewRun(run) {
           codes: c?.codes || [],
           code: c?.code || null,
           codedUrl: c?.current?.path ? mediaUrl(c.current.path) : null,
+          codedHasLogo: !!c?.current?.hasLogo,
+          codedWantedLogo: !!c?.hasLogo,
           codedStale: !!c?.stale,
         };
       }),

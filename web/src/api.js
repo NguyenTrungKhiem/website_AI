@@ -41,7 +41,7 @@ export const api = {
   cleanAsset: (id, prompt) => req('POST', `/api/assets/${id}/clean`, { prompt }),
   cleanFromFlow: (id) => req('POST', `/api/assets/${id}/clean-from-flow`),
   copyAsset: (id, kind) => req('POST', `/api/assets/${id}/copy`, { kind }),
-  fetchProduct: (url) => req('POST', '/api/product/fetch', { url }),
+  fetchProduct: (url, opts = {}) => req('POST', '/api/product/fetch', { url, ...opts }),
   // product = kết quả bóc tách (found) để server lưu metadata (tên, giá, mô tả, link…) vào asset.product
   importProduct: (kind, images, staging = false, product = null) => req('POST', '/api/product/import', { kind, images, staging, product }),
   useAsset: (id) => req('POST', `/api/assets/${id}/use`),
@@ -151,6 +151,21 @@ export const api = {
   // AI làm sạch ảnh mặt sau :id (frontId = ảnh mặt trước của món đó, nếu có) -> job ảnh Flow, kết quả là ảnh mặt sau mới
   cleanBackAsset: (id, frontId, prompt) => req('POST', `/api/assets/${id}/clean-back`, { frontId: frontId || undefined, prompt }),
   analyzeFashionGarment: (body) => req('POST', '/api/fashion/analyze-and-prompt', body),
+  // Tự động chọn KOL + Xoay vòng bối cảnh + Gom sản phẩm bán chạy từ Shop Shopee
+  lookbookAutoSetup: (workflowId, count = 5) =>
+    req('GET', `/api/lookbook/auto-setup?workflowId=${encodeURIComponent(workflowId)}&count=${count}`),
+  nextLookbookBackgrounds: (body) => req('POST', '/api/lookbook/backgrounds/next', body),
+  resetLookbookBackgrounds: (workflowId, cursor = 0) => req('POST', '/api/lookbook/backgrounds/reset', { workflowId, cursor }),
+  prepareShopBatch: (body) => req('POST', '/api/shop-batch/prepare', body),
+  clearShopBatchContext: () => req('POST', '/api/shop-batch/clear-context', {}),
+  importShopBatchLinks: (body) => req('POST', '/api/shop-batch/import-links', body),
+  createShopBatch: (body) => req('POST', '/api/shop-batch/create', body),
+  updateShopBatchItem: (batchId, itemId, patch) => req('PATCH', `/api/shop-batch/${batchId}/items/${itemId}`, patch),
+  replaceShopBatchItem: (batchId, itemId) => req('POST', `/api/shop-batch/${batchId}/items/${itemId}/replace`),
+  deleteShopBatch: (batchId) => req('DELETE', `/api/shop-batch/${batchId}`),
+  shopeeHistory: () => req('GET', '/api/shopee/history'),
+  deleteShopeeHistoryItem: (itemId) => req('DELETE', `/api/shopee/history/${encodeURIComponent(itemId)}`),
+
   // Nhạc Suno + Playwright Gemini Web (chạy ngầm, bung cửa sổ khi lỗi)
   geminiWebStatus: () => req('GET', '/api/gemini-web/status'),
   openGeminiWeb: (url) => req('POST', '/api/gemini-web/open', url ? { url } : {}),

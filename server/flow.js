@@ -2,14 +2,267 @@
 // Chrome được mở bằng 1 hồ sơ (profile) riêng trong data/flow-chrome; bạn tự đăng nhập Google trong cửa sổ đó.
 // Playwright chỉ kết nối vào cửa sổ Chrome này để thao tác trên trang Flow.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
-import { DATA_DIR, db } from './db.js';
+import { DATA_DIR, DIRS, db } from './db.js';
+import {
+  PRIMARY_WINDOW_BOUNDS,
+  shouldRecenterBounds,
+  shouldRelaunchOnDesktop,
+  findBrowserPidByPort,
+  launchVisibleViaTaskScheduler,
+  activateWindowOnInteractiveDesktop,
+  raiseWindowViaCdp,
+  recenterIfOffPrimary,
+} from './winDesktop.js';
+
+export { PRIMARY_WINDOW_BOUNDS, shouldRecenterBounds, shouldRelaunchOnDesktop, raiseWindowViaCdp };
 
 export const FLOW_URL = 'https://flow.google.com/';
+export const DEFAULT_IMAGE_MODEL = 'Nano Banana 3';
+export const FLOW_IMAGE_MODELS = [
+  'Nano Banana 3',
+  'Nano Banana 2.1',
+  'Nano Banana 3 Pro',
+  'Nano Banana 2',
+  'Nano Banana Pro',
+  'Nano Banana',
+];
+export const IMAGE_QUALITIES = ['2K', '1K'];
+export const DEFAULT_IMAGE_QUALITY = '2K';
+export const DEFAULT_IMAGE_DOWNLOAD_QUALITY = '2K';
+
+function extractImageModelTitle(rawText) {
+  const lines = String(rawText || '')
+    .replace(/arrow_drop_down/g, '')
+    .split(/\r?\n/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  return lines.find((l) => /nano\s*banana/i.test(l)) || lines[0] || '';
+}
+
+function parseNanoBananaSpec(text) {
+  if (!/nano\s*banana/i.test(text)) return null;
+  const ver = text.match(/nano\s*banana\s*(\d+(?:\.\d+)?)/i)?.[1] || null;
+  return {
+    ver,
+    pro: /\bpro\b/i.test(text),
+    flash: /\bflash\b/i.test(text),
+    fast: /\bfast\b/i.test(text),
+  };
+}
+
+function sameMajorOrExactVersion(candVer, wantVer) {
+  if (!wantVer) return candVer === null;
+  if (!candVer) return false;
+  if (candVer === wantVer) return true;
+  return !wantVer.includes('.') && candVer === `${wantVer}.0`;
+}
+
+/**
+ * Kiểm tra text nút/menuitem trên Google Flow có khớp model ảnh mong muốn không.
+ * Mặc định ưu tiên khớp đúng phiên bản + biến thể (Pro/Flash/Fast) của Nano Banana 3.
+ */
+export function matchesImageModel(rawText, wanted = DEFAULT_IMAGE_MODEL) {
+  const wantTitle = extractImageModelTitle(wanted);
+  const candTitle = extractImageModelTitle(rawText);
+  if (!wantTitle || !candTitle) return false;
+
+  const wantSpec = parseNanoBananaSpec(wantTitle);
+  if (wantSpec) {
+    const candSpec = parseNanoBananaSpec(candTitle);
+    if (!candSpec) return false;
+    if (!sameMajorOrExactVersion(candSpec.ver, wantSpec.ver)) return false;
+    return candSpec.pro === wantSpec.pro && candSpec.flash === wantSpec.flash && candSpec.fast === wantSpec.fast;
+  }
+
+  return candTitle.toLowerCase().includes(wantTitle.toLowerCase());
+}
+
+/**
+ * Tìm vị trí model ảnh trong danh sách menuitem của Flow.
+ * Pass 1: khớp chặt (đúng bản + Pro/Flash/Fast). Pass 2: nếu người dùng chọn bản gốc có số phiên bản
+ * (vd. "Nano Banana 3") mà menu chỉ có biến thể cùng phiên bản (vd. "Nano Banana 3 Pro"), chọn biến thể cùng số phiên bản;
+ * tuyệt đối không rơi về phiên bản cũ hơn (Nano Banana 2 / Nano Banana).
+ */
+export function findImageModelIndex(menuTexts, wanted = DEFAULT_IMAGE_MODEL) {
+  const list = Array.isArray(menuTexts) ? menuTexts : [];
+  const exactIdx = list.findIndex((t) => matchesImageModel(t, wanted));
+  if (exactIdx >= 0) return exactIdx;
+
+  const wantSpec = parseNanoBananaSpec(extractImageModelTitle(wanted));
+  if (wantSpec?.ver && !wantSpec.pro && !wantSpec.flash && !wantSpec.fast) {
+    return list.findIndex((t) => {
+      const candSpec = parseNanoBananaSpec(extractImageModelTitle(t));
+      return !!candSpec && sameMajorOrExactVersion(candSpec.ver, wantSpec.ver);
+    });
+  }
+  return -1;
+}
+
+/**
+ * Chỉ dòng Nano Banana 3 (3, 3.0, 3 Pro...) mới có tuỳ chọn 1k / 2k trong bảng cài đặt của Flow;
+ * Nano Banana 2.1 và các bản cũ hơn không có hàng radio 1k / 2k này.
+ */
+export function supportsImageQualityOption(model = DEFAULT_IMAGE_MODEL) {
+  const spec = parseNanoBananaSpec(extractImageModelTitle(model));
+  return Boolean(spec?.ver && /^3(?:\.|$)/.test(spec.ver));
+}
+
+export function normalizeImageQuality(q, fallback = DEFAULT_IMAGE_QUALITY) {
+  const s = String(q || '').trim().toUpperCase();
+  if (s === '1K' || s === '2K' || s === '4K') return s;
+  return fallback;
+}
+
+/**
+ * Độ phân giải cần chọn trên bảng cài đặt Flow (1k / 2k) khi tạo ảnh:
+ * - Nano Banana 3: trả về '1K' hoặc '2K' theo Cài đặt (mặc định '2K').
+ * - Nano Banana 2.1 (hoặc model không hỗ trợ): trả về null để bỏ qua bước chọn 1k/2k.
+ */
+export function resolvePanelImageQuality({ model = DEFAULT_IMAGE_MODEL, settingQuality = DEFAULT_IMAGE_QUALITY } = {}) {
+  if (!supportsImageQualityOption(model)) return null;
+  const q = normalizeImageQuality(settingQuality, DEFAULT_IMAGE_QUALITY);
+  return q === '4K' ? '2K' : q;
+}
+
+/**
+ * Độ phân giải mong muốn khi tải ảnh kết quả từ Flow về:
+ * luôn là '2K' (hoặc '4K' nếu job yêu cầu riêng), áp dụng cho cả Nano Banana 3 và Nano Banana 2.1.
+ */
+export function resolveDownloadImageQuality({ jobQuality = null } = {}) {
+  if (/^4k$/i.test(String(jobQuality || '').trim())) return '4K';
+  return DEFAULT_IMAGE_DOWNLOAD_QUALITY;
+}
+
+/**
+ * Kiểm tra text nút/menuitem chọn tỉ lệ khung hình trên Flow (vd. "Aspect ratio: 9:16", "9:16 arrow_drop_down").
+ */
+export function matchesAspectRatio(rawText, ratio = '9:16') {
+  const clean = String(rawText || '').replace(/arrow_drop_down/g, '').replace(/\s+/g, ' ').trim();
+  const escaped = String(ratio || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!escaped) return false;
+  return new RegExp(`(^|[^\\d:])${escaped}([^\\d:]|$)`).test(clean);
+}
+
+/**
+ * Chuyển URL thumbnail ảnh Flow (`...=s512-rw`) sang URL ảnh gốc kích thước đầy đủ (`...=s0`).
+ */
+export function fullSizeFlowImageUrl(src) {
+  const s = String(src || '').trim();
+  if (!/^https?:/i.test(s)) return null;
+  if (/=s\d+(-[a-z0-9]+)*(\?|$)/i.test(s)) {
+    return s.replace(/=s\d+(-[a-z0-9]+)*(\?|$)/i, '=s0$2');
+  }
+  return s;
+}
+
+/**
+ * Đọc kích thước ảnh (PNG / JPEG / WebP) trực tiếp từ Buffer hoặc file, không cần gọi FFmpeg.
+ */
+export function readImageDimensions(input) {
+  let buf = null;
+  if (Buffer.isBuffer(input)) {
+    buf = input;
+  } else if (typeof input === 'string' && input) {
+    try {
+      const fd = fs.openSync(input, 'r');
+      try {
+        const tmp = Buffer.allocUnsafe(65536);
+        const n = fs.readSync(fd, tmp, 0, tmp.length, 0);
+        buf = tmp.subarray(0, n);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (!buf || buf.length < 16) return null;
+
+  // PNG
+  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+
+  // WebP
+  if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8X') {
+      return {
+        width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+        height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
+      };
+    }
+    if (chunk === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === 'VP8L' && buf[20] === 0x2f) {
+      const bits = buf.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+  }
+
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 3 < buf.length) {
+      if (buf[i] !== 0xff) { i++; continue; }
+      while (i < buf.length && buf[i] === 0xff) i++;
+      if (i >= buf.length) break;
+      const marker = buf[i++];
+      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
+      if (i + 1 >= buf.length) break;
+      const len = buf.readUInt16BE(i);
+      if (len < 2 || i + len > buf.length) break;
+      const isSof = (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7)
+        || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && i + 7 <= buf.length) {
+        return { height: buf.readUInt16BE(i + 3), width: buf.readUInt16BE(i + 5) };
+      }
+      i += len;
+    }
+  }
+  return null;
+}
+
+/**
+ * Kiểm tra ảnh vừa tải thẳng (=s0) có đạt độ phân giải yêu cầu ('2K' / '4K') hay chưa để bỏ qua bước mở menu Download.
+ */
+export function meetsImageQuality(dims, imageQuality = null) {
+  if (!imageQuality || /^1k$/i.test(String(imageQuality).trim())) {
+    return !dims || Math.max(dims.width || 0, dims.height || 0) >= 512;
+  }
+  if (!dims || !(dims.width > 0) || !(dims.height > 0)) return false;
+  const longSide = Math.max(dims.width, dims.height);
+  if (/^4k$/i.test(String(imageQuality).trim())) return longSide >= 3000;
+  if (/^2k$/i.test(String(imageQuality).trim())) return longSide >= 1800;
+  return true;
+}
+
+/**
+ * Tắt "Ask where to save each file before downloading" trong Preferences của hồ sơ Chrome trước khi mở.
+ */
+export function disableChromeDownloadPrompt(profileDir = PROFILE_DIR, defaultDir = DIRS.tmp) {
+  const prefFile = path.join(profileDir, 'Default', 'Preferences');
+  if (!fs.existsSync(prefFile)) return { ok: false, reason: 'missing' };
+  try {
+    const prefs = JSON.parse(fs.readFileSync(prefFile, 'utf8'));
+    prefs.download = {
+      ...(prefs.download && typeof prefs.download === 'object' ? prefs.download : {}),
+      prompt_for_download: false,
+      ...(defaultDir ? { default_directory: defaultDir } : {}),
+    };
+    const tmp = `${prefFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(prefs));
+    fs.renameSync(tmp, prefFile);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e?.message };
+  }
+}
 // Flow từng nằm ở labs.google/fx/tools/flow, nay chuyển sang flow.google.com
 const isFlowUrl = (u) => /^https:\/\/(flow\.google\.com|labs\.google\/fx\/([a-z-]+\/)?tools\/flow)/.test(u);
 const PORT = 9333;
@@ -34,73 +287,7 @@ async function isRunning() {
   }
 }
 
-const escapeXml = (s) =>
-  String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-// Tìm PID tiến trình gốc Chrome/Edge đang mở hồ sơ Flow (--remote-debugging-port=9333)
-function getFlowChromePid() {
-  if (process.platform !== 'win32') return null;
-  try {
-    const cmd = "$p = Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | Where-Object { $_.CommandLine -match '--remote-debugging-port=9333' -and $_.CommandLine -notmatch '--type=' } | Select-Object -First 1; if ($p) { $p.ProcessId }";
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim();
-    const pid = Number(out);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
-}
-
-// Chạy lệnh trên desktop tương tác (WinSta0\Default) qua Task Scheduler InteractiveToken, đợi kết quả rồi tự dọn sạch.
-async function runInteractiveTask(command, argLine, { taskName = 'WebVideoFlowTask', waitFile = null, timeoutMs = 4000 } = {}) {
-  if (process.platform !== 'win32') return false;
-  const uniqTask = `${taskName}_${process.pid}`;
-  const xmlPath = path.join(os.tmpdir(), `wv-flow-${taskName}-${process.pid}-${Date.now()}.xml`);
-  const xml = `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>${escapeXml(command)}</Command>
-      <Arguments>${escapeXml(argLine)}</Arguments>
-    </Exec>
-  </Actions>
-</Task>`;
-  try {
-    fs.writeFileSync(xmlPath, Buffer.from(`\uFEFF${xml}`, 'utf16le'));
-    execFileSync('schtasks', ['/create', '/tn', uniqTask, '/xml', xmlPath, '/f'], { stdio: 'ignore', windowsHide: true });
-    execFileSync('schtasks', ['/run', '/tn', uniqTask], { stdio: 'ignore', windowsHide: true });
-    if (waitFile) {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline && !fs.existsSync(waitFile)) await sleep(100);
-      if (fs.existsSync(waitFile)) await sleep(80);
-    } else {
-      await sleep(500);
-    }
-    return true;
-  } catch {
-    return false;
-  } finally {
-    fs.rmSync(xmlPath, { force: true });
-    try { execFileSync('schtasks', ['/delete', '/tn', uniqTask, '/f'], { stdio: 'ignore', windowsHide: true }); } catch {}
-  }
-}
-
-// Trên Windows, chạy qua Task Scheduler (InteractiveToken) để cửa sổ Chrome hiện rõ ràng trên Desktop tương tác
-async function launchVisibleViaTaskScheduler(exe, args) {
-  const argLine = args.map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '')}"` : a)).join(' ');
-  return runInteractiveTask(exe, argLine, { taskName: 'WebVideoFlowChrome' });
-}
+const getFlowChromePid = () => findBrowserPidByPort(PORT);
 
 // Đóng êm Chrome Flow qua CDP (lưu sạch cookie/session vào data/flow-chrome) để mở lại đúng trên màn hình chính.
 export async function closeFlowBrowser() {
@@ -135,6 +322,7 @@ export async function launchChrome({ url = '' } = {}) {
   const exe = chromePath();
   if (!exe) throw new Error('Không tìm thấy Chrome/Edge trên máy');
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
+  disableChromeDownloadPrompt(PROFILE_DIR, DIRS.tmp);
   const targetUrl = url ? withEn(url) : withEn(FLOW_URL);
   const launchArgs = [`--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE_DIR}`, '--no-first-run', '--no-default-browser-check', '--lang=en-US', targetUrl];
 
@@ -149,7 +337,7 @@ export async function launchChrome({ url = '' } = {}) {
         }
       } catch {}
     }
-    if (await launchVisibleViaTaskScheduler(exe, launchArgs)) {
+    if (await launchVisibleViaTaskScheduler(exe, launchArgs, 'WebVideoFlowChrome')) {
       for (let i = 0; i < 20; i++) {
         await sleep(400);
         if (await isRunning()) return { alreadyRunning: false };
@@ -203,115 +391,11 @@ export async function status() {
  * Tạo 1 video trên Flow: tải video + ảnh tham chiếu lên, dán prompt, bấm tạo, chờ và tải kết quả về outputFile.
  */
 export const generateVideo = (opts) => generate({ ...opts, kind: 'video' });
-// Sinh ảnh (Nano Banana) từ ảnh tham chiếu + prompt, vd. tạo bối cảnh mới từ khung hình video gốc
+// Sinh ảnh (mặc định Nano Banana 3) từ ảnh tham chiếu + prompt, vd. tạo bối cảnh mới từ khung hình video gốc
 // imageQuality: '2K' | '4K' -> tải bản Flow phóng to (menu Download) thay vì ảnh gốc 1K
 export const generateImage = (opts) => generate({ ...opts, kind: 'image' });
 
-export const PRIMARY_WINDOW_BOUNDS = { left: 100, top: 60, width: 1320, height: 880 };
-export function shouldRecenterBounds(bounds) {
-  if (!bounds || typeof bounds.left !== 'number') return false;
-  return bounds.left < 0 || bounds.left >= 1800 || (typeof bounds.top === 'number' && bounds.top < -50);
-}
-export const shouldRelaunchOnDesktop = (actResult) => actResult === 'not_on_default_desktop';
-
-// Kích hoạt cửa sổ Chrome có PID cho trước ngay trên desktop tương tác (WinSta0\Default), không nháy CMD.
-async function activateWindowOnInteractiveDesktop(pid) {
-  if (process.platform !== 'win32' || !pid) return 'error';
-  const stamp = `${process.pid}-${Date.now()}`;
-  const psPath = path.join(os.tmpdir(), `wv-flow-act-${stamp}.ps1`);
-  const vbsPath = path.join(os.tmpdir(), `wv-flow-act-${stamp}.vbs`);
-  const outPath = path.join(os.tmpdir(), `wv-flow-act-${stamp}.txt`);
-  const escPs = (s) => String(s).replace(/'/g, "''");
-  const psScript = `
-$res = 'ERROR'
-try {
-  Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public class WinAct {
-  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  public static IntPtr FindTop(uint target) {
-    IntPtr found = IntPtr.Zero;
-    EnumWindows((h, l) => {
-      uint p;
-      GetWindowThreadProcessId(h, out p);
-      if (p == target && GetWindow(h, 4) == IntPtr.Zero && (IsWindowVisible(h) || IsIconic(h))) {
-        found = h;
-        return false;
-      }
-      return true;
-    }, IntPtr.Zero);
-    return found;
-  }
-}
-'@
-  $hwnd = [WinAct]::FindTop(${Number(pid)})
-  if ($hwnd -eq [IntPtr]::Zero) {
-    $res = 'NOT_ON_DEFAULT_DESKTOP'
-  } else {
-    if ([WinAct]::IsIconic($hwnd)) { [WinAct]::ShowWindow($hwnd, 9) | Out-Null }
-    [WinAct]::SwitchToThisWindow($hwnd, $true)
-    [WinAct]::BringWindowToTop($hwnd) | Out-Null
-    [WinAct]::SetForegroundWindow($hwnd) | Out-Null
-    $res = "ACTIVATED:$hwnd"
-  }
-} catch {
-  $res = 'ERROR'
-}
-Set-Content -Path '${escPs(outPath)}' -Value $res -Encoding ASCII
-`;
-  const vbsScript = `CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""${psPath.replace(/"/g, '""')}""", 0, True\r\n`;
-  try {
-    fs.writeFileSync(psPath, psScript, 'utf8');
-    fs.writeFileSync(vbsPath, vbsScript, 'utf8');
-    await runInteractiveTask('wscript.exe', `//B //Nologo "${vbsPath}"`, { taskName: 'WebVideoFlowActivate', waitFile: outPath, timeoutMs: 5000 });
-    if (!fs.existsSync(outPath)) return 'error';
-    const raw = fs.readFileSync(outPath, 'utf8').trim();
-    if (raw.startsWith('ACTIVATED:')) return 'activated';
-    if (raw === 'NOT_ON_DEFAULT_DESKTOP') return 'not_on_default_desktop';
-    return 'error';
-  } catch {
-    return 'error';
-  } finally {
-    fs.rmSync(psPath, { force: true });
-    fs.rmSync(vbsPath, { force: true });
-    fs.rmSync(outPath, { force: true });
-  }
-}
-
-// Đưa cửa sổ Chrome của Flow lên màn hình (hủy thu nhỏ / đẩy lên trước cửa sổ khác) qua CDP, giữ nguyên vị trí màn hình.
-export async function raiseWindowViaCdp(ctx, page) {
-  let cur = null;
-  if (ctx && page && typeof ctx.newCDPSession === 'function') {
-    let cdp = null;
-    try {
-      cdp = await ctx.newCDPSession(page);
-      const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
-      cur = bounds?.windowState || 'normal';
-      if (cur === 'minimized') {
-        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-      } else if (cur === 'normal' || cur === 'maximized') {
-        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-        await sleep(80);
-        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: cur } });
-      }
-    } catch {
-    } finally {
-      await cdp?.detach?.().catch(() => {});
-    }
-  }
-  if (typeof page?.bringToFront === 'function') await page.bringToFront().catch(() => {});
-  return { ok: true, previousState: cur };
-}
+// Các hàm Windows desktop đã chuyển sang server/winDesktop.js để dùng chung.
 
 let lastShowAt = 0;
 let showingPromise = null;
@@ -343,7 +427,7 @@ export async function showFlowWindow({ reason = '', launchIfStopped = true } = {
 
     if (process.platform === 'win32') {
       const pid = getFlowChromePid();
-      const act = pid ? await activateWindowOnInteractiveDesktop(pid) : 'error';
+      const act = pid ? await activateWindowOnInteractiveDesktop(pid, 'WebVideoFlowActivate') : 'error';
       if (act === 'activated') {
         try {
           if (page && typeof ctx.newCDPSession === 'function') {
@@ -352,7 +436,7 @@ export async function showFlowWindow({ reason = '', launchIfStopped = true } = {
               const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
               if (bounds?.windowState === 'minimized') {
                 await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-                await activateWindowOnInteractiveDesktop(pid).catch(() => {});
+                await activateWindowOnInteractiveDesktop(pid, 'WebVideoFlowActivate').catch(() => {});
               }
             } finally {
               await cdp.detach().catch(() => {});
@@ -371,25 +455,10 @@ export async function showFlowWindow({ reason = '', launchIfStopped = true } = {
         let npage = nctx?.pages()?.find((p) => isFlowUrl(p.url())) || nctx?.pages()?.[0];
         if (!npage) npage = await flowPage();
         await npage.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => {});
-        if (nctx && typeof nctx.newCDPSession === 'function') {
-          let cdp = null;
-          try {
-            cdp = await nctx.newCDPSession(npage);
-            const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
-            if (shouldRecenterBounds(bounds)) {
-              if (bounds?.windowState && bounds.windowState !== 'normal') {
-                await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-              }
-              await cdp.send('Browser.setWindowBounds', { windowId, bounds: PRIMARY_WINDOW_BOUNDS });
-            }
-          } catch {
-          } finally {
-            await cdp?.detach?.().catch(() => {});
-          }
-        }
+        await recenterIfOffPrimary(nctx, npage);
         await npage.bringToFront().catch(() => {});
         const newPid = getFlowChromePid();
-        if (newPid) await activateWindowOnInteractiveDesktop(newPid).catch(() => {});
+        if (newPid) await activateWindowOnInteractiveDesktop(newPid, 'WebVideoFlowActivate').catch(() => {});
         return { ok: true, relaunchedOnDesktop: true, url: npage?.url() || currentUrl };
       }
     }
@@ -649,10 +718,17 @@ async function generateOnPage({ settings, prompt, video, images = [], outputFile
       }
     }
 
+    const imageModelName = settings.flowImageModel || DEFAULT_IMAGE_MODEL;
+    const panelQuality = kind === 'image'
+      ? resolvePanelImageQuality({ model: imageModelName, settingQuality: settings.flowImageQuality })
+      : null;
+    const downloadQuality = kind === 'image'
+      ? resolveDownloadImageQuality({ jobQuality: imageQuality })
+      : null;
     const videoModelName = settings.flowVideoModel || 'Omni 1.1 Flash';
     const durLabel = settings.flowDuration ? ` · ${settings.flowDuration}` : '';
-    log(kind === 'image' ? 'Chọn Ảnh · Nano Banana' : `Chọn Video · ${videoModelName}${durLabel}`);
-    const credits = await configure(page, settings, kind, { hasVideo: !!video });
+    log(kind === 'image' ? `Chọn Ảnh · ${imageModelName}${panelQuality ? ` (${panelQuality})` : ''}` : `Chọn Video · ${videoModelName}${durLabel}`);
+    const credits = await configure(page, settings, kind, { hasVideo: !!video, imageQuality: panelQuality });
 
     if (hasMentions) {
       log('Chèn prompt và liên kết thẻ mention @Image vào ảnh');
@@ -676,8 +752,8 @@ async function generateOnPage({ settings, prompt, video, images = [], outputFile
     // Tên Flow đặt cho kết quả -> ảnh này về sau dùng lại được làm nguyên liệu (không tải lên lại)
     const title = (await tile.getAttribute('aria-label').catch(() => '')) || '';
     const videoQuality = kind === 'image' ? null : videoDownloadOf(settings);
-    log(kind === 'image' ? (imageQuality ? `Tải ảnh ${imageQuality} về (Flow phóng to, mất ~15-30s)` : 'Tải ảnh về') : `Tải video ${videoQuality} về`);
-    const got = await downloadTile(page, tile, outputFile, kind, (src) => onResult(src, { title }), { imageQuality, videoQuality, log });
+    log(kind === 'image' ? `Tải ảnh ${downloadQuality} về` : `Tải video ${videoQuality} về`);
+    const got = await downloadTile(page, tile, outputFile, kind, (src) => onResult(src, { title }), { imageQuality: downloadQuality, videoQuality, log });
     // Ghi lên thẻ video bản đã tải: "tải 1080p Upscaled · 5 credits", hoặc 720p khi không lấy được bản phóng to
     const dlNote = kind === 'image' ? '' : ` · tải ${typeof got === 'string' ? got : videoQuality === '720p' ? '720p' : `720p (không lấy được ${videoQuality})`}`;
     return { id: tag, outputFile, text: `Google Flow · ${credits}${dlNote}`, title };
@@ -899,8 +975,8 @@ async function addIngredient(page, name, isFrames = false) {
 }
 
 // Video: Video / Ingredients (hoặc Frames) / tỉ lệ / model (Omni 1.1 / 1.2 Flash, Veo 3.1…) / độ phân giải / x1.
-// Ảnh: Image / tỉ lệ / Nano Banana / x1. Trả về số credit sẽ tốn.
-async function configure(page, settings, kind = 'video', { hasVideo = false } = {}) {
+// Ảnh: Image / tỉ lệ / model ảnh (mặc định Nano Banana 3) / (2k nếu cần) / x1. Trả về số credit sẽ tốn.
+async function configure(page, settings, kind = 'video', { hasVideo = false, imageQuality = null } = {}) {
   // Chế độ "Agent" của Flow (dự án mới mặc định bật) ẩn nút cài đặt model -> tắt đi
   const agent = page.locator('button.agent-mode-chip-checked');
   if (await agent.count()) {
@@ -979,11 +1055,93 @@ async function configure(page, settings, kind = 'video', { hasVideo = false } = 
       }
     }
   };
+  let pickedImageModelText = null;
+  const pickImageModel = async (wanted) => {
+    for (let i = 0; ; i++) {
+      await ensurePanel();
+      const current = await familyText();
+      if (matchesImageModel(current, wanted)) {
+        pickedImageModelText = current;
+        return;
+      }
+      try {
+        await family.click({ timeout: 5000 });
+        const items = page.getByRole('menuitem');
+        await items.first().waitFor({ timeout: 5000 });
+        const texts = await items.allInnerTexts();
+        const idx = findImageModelIndex(texts, wanted);
+        if (idx < 0) {
+          await page.keyboard.press('Escape');
+          const list = texts.map((t) => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
+          throw Object.assign(new Error(`Flow không có model ảnh ${wanted} (đang có: ${list || 'không đọc được menu'}) — đổi "Mô hình ảnh trên Flow" trong Cài đặt.`), { final: true });
+        }
+        pickedImageModelText = extractImageModelTitle(texts[idx]);
+        await items.nth(idx).click({ timeout: 5000 });
+        return;
+      } catch (e) {
+        if (e.final || i >= 2) throw e;
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+    }
+  };
+  const pickAspectRatio = async (wantRatio) => {
+    const ratioBtn = page.getByRole('button', { name: /^Aspect ratio\b|tỉ lệ khung hình/i }).first();
+    const ratioRadio = radio(wantRatio);
+    for (let i = 0; ; i++) {
+      await ensurePanel();
+      if (await ratioBtn.isVisible().catch(() => false)) {
+        const curLabel = `${await ratioBtn.getAttribute('aria-label').catch(() => '')} ${await ratioBtn.innerText({ timeout: 5000 }).catch(() => '')}`;
+        if (matchesAspectRatio(curLabel, wantRatio)) return;
+        try {
+          await ratioBtn.click({ timeout: 5000 });
+          const items = page.getByRole('menuitem');
+          await items.first().waitFor({ timeout: 5000 });
+          const texts = await items.allInnerTexts();
+          const idx = texts.findIndex((t) => matchesAspectRatio(t, wantRatio));
+          if (idx < 0) {
+            await page.keyboard.press('Escape');
+            const list = texts.map((t) => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
+            throw Object.assign(new Error(`Flow không có tỉ lệ khung hình ${wantRatio} (đang có: ${list || 'không đọc được menu'})`), { final: true });
+          }
+          await items.nth(idx).click({ timeout: 5000 });
+          return;
+        } catch (e) {
+          if (e.final || i >= 2) throw e;
+          await page.keyboard.press('Escape').catch(() => {});
+        }
+      } else if (await ratioRadio.isVisible().catch(() => false)) {
+        await tap(ratioRadio);
+        return;
+      } else {
+        if (i >= 2) throw new Error(`Không thấy nút chọn tỉ lệ khung hình (${wantRatio}) trong bảng cài đặt Flow.`);
+        await sleep(300);
+      }
+    }
+  };
+  const imageModel = settings.flowImageModel || DEFAULT_IMAGE_MODEL;
+  const panelQ = resolvePanelImageQuality({ model: imageModel, settingQuality: imageQuality || settings.flowImageQuality });
+  let pickedImageQuality = null;
+  const pickImageQuality = async (wantQ) => {
+    if (!wantQ || !supportsImageQualityOption(imageModel)) return null;
+    await sleep(350);
+    await ensurePanel();
+    const wantRe = /^1k$/i.test(wantQ) ? /^\s*1k\b/i : /^\s*2k\b/i;
+    const resRadio = page.getByRole('radio', { name: wantRe }).first();
+    await resRadio.waitFor({ state: 'visible', timeout: 1500 }).catch(() => {});
+    if (await resRadio.isVisible().catch(() => false)) {
+      if ((await resRadio.getAttribute('aria-checked').catch(() => null)) !== 'true') {
+        await tap(resRadio).catch(() => {});
+      }
+      return wantQ.toUpperCase();
+    }
+    return null;
+  };
   if (kind === 'image') {
     await tap(radio('Image'));
     await sleep(400);
-    await tap(radio(settings.aspectRatio === '16:9' ? '16:9' : '9:16'));
-    await pickFamily(/Nano Banana/i);
+    await pickAspectRatio(settings.aspectRatio === '16:9' ? '16:9' : '9:16');
+    await pickImageModel(imageModel);
+    pickedImageQuality = await pickImageQuality(panelQ);
   } else {
     await tap(radio('Video'));
     await sleep(400);
@@ -996,7 +1154,7 @@ async function configure(page, settings, kind = 'video', { hasVideo = false } = 
       await radio(isFrames ? 'Frames' : 'Ingredients').click({ timeout: 5000 }).catch(() => {});
     }
     await sleep(300);
-    await tap(radio(settings.aspectRatio === '16:9' ? '16:9' : '9:16'));
+    await pickAspectRatio(settings.aspectRatio === '16:9' ? '16:9' : '9:16');
     const model = settings.flowVideoModel || 'Omni 1.1 Flash';
     if (/veo 3\.1.*quality/i.test(model)) {
       await pickFamily(/Veo 3\.1.*Quality/i);
@@ -1084,11 +1242,25 @@ async function configure(page, settings, kind = 'video', { hasVideo = false } = 
   await tap(radio('x1'));
   await sleep(500);
   await ensurePanel();
+  if (kind === 'image') {
+    const expectedImageModel = pickedImageModelText || imageModel;
+    if (!matchesImageModel(await familyText(), expectedImageModel)) {
+      await pickImageModel(imageModel);
+      await sleep(300);
+      await ensurePanel();
+      const now = await familyText();
+      if (findImageModelIndex([now], imageModel) < 0) {
+        throw new Error(`Flow không giữ được model ảnh ${imageModel} (đang là "${now}") — kiểm tra lại lựa chọn model trong cửa sổ Chrome của Flow.`);
+      }
+      pickedImageQuality = await pickImageQuality(panelQ);
+    }
+  }
   // "Generating will use 60 credits": lấy đúng link số credit (trang còn link "Add AI credits" ở băng thông báo)
   const credits = (await page.getByRole('link', { name: /^\s*[\d.,]+\s*credits?\s*$/i }).first().innerText({ timeout: 3000 }).catch(() => '? credits')).trim();
   const chosen = await familyText(); // model Flow thật sự đang chọn -> ghi vào thẻ video để kiểm tra
   await page.keyboard.press('Escape');
   const parts = [credits, chosen];
+  if (kind === 'image' && pickedImageQuality) parts.push(pickedImageQuality);
   if (kind !== 'image') {
     // Dòng tóm tắt của Flow (vd. "Video · 720p · 10s crop_9_16 x1") -> thời lượng Flow thật sự đang để
     const summary = await page.getByRole('button', { name: 'Settings trigger' }).innerText().catch(() => '');
@@ -1237,6 +1409,9 @@ export function flowFailure(raw) {
   }
   if (/unusual activity/i.test(text)) {
     msg += ' — Google Flow báo hoạt động bất thường (đã tự mở cửa sổ Chrome của Flow lên để bạn xem, tải lại trang hoặc điều chỉnh trực tiếp).';
+  }
+  if (/reached your usage limit|usage limit|quota/i.test(text)) {
+    msg += ' — Model hiện tại đã hết giới hạn request. Đổi nhanh sang Nano Banana 2.1 ngay trên thanh chọn model rồi bấm Tiếp tục.';
   }
   if (/will be refunded/i.test(text)) msg += ' (Flow sẽ hoàn lại credit cho lần lỗi này)';
   return msg;
@@ -1444,9 +1619,10 @@ export const VIDEO_DOWNLOADS = ['1080p', '720p'];
 export const videoDownloadOf = (settings = db.settings) => (VIDEO_DOWNLOADS.includes(settings?.flowVideoDownload) ? settings.flowVideoDownload : '1080p');
 
 async function downloadTile(page, tile, outputFile, kind = 'video', onResult = () => {}, { imageQuality = null, videoQuality = null, log = () => {} } = {}) {
-  // Cách 1: lấy thẳng file từ thẻ <video>/<img>
+  // Cách 1: lấy thẳng file từ thẻ <video>/<img> (ảnh có =s512-rw -> đổi sang =s0 để tải bản PNG gốc)
   const src = await tileMediaSrc(page, tile, kind);
-  if (src) onResult(src); // ghi nhớ để lần Thử lại sau có thể lấy lại mà không tạo mới
+  const directSrc = kind === 'image' ? (fullSizeFlowImageUrl(src) || src) : src;
+  if (directSrc) onResult(directSrc); // ghi nhớ để lần Thử lại sau có thể lấy lại mà không tạo mới
   // Video: bản phóng to 1080p qua menu Download (Flow xử lý xong mới trả file — chờ tới 15 phút). Lỗi / Flow không có mục
   // đó thì rơi về bản gốc 720p như thường, không làm hỏng job.
   if (kind !== 'image' && videoQuality && videoQuality !== '720p') {
@@ -1462,34 +1638,42 @@ async function downloadTile(page, tile, outputFile, kind = 'video', onResult = (
       await dismissOverlays(page);
     }
   }
-  // Ảnh: menu Download của Flow có "1K Original size" / "2K Upscaled" / "4K Upscaled" -> lấy bản phóng to nếu được yêu cầu
-  // (Flow upscale rồi mới tải, ~15-30s; file trả về là JPG). Lỗi thì rơi về ảnh gốc 1K như thường.
+  const isThumb = kind === 'image' && /=s\d+(-[a-z0-9]+)*(\?|$)/i.test(src || '');
+  let directOk = false;
+  if (directSrc) {
+    try {
+      await fetchToFile(directSrc, outputFile);
+      directOk = true;
+      if (kind !== 'image' || !imageQuality) return;
+      const dims = readImageDimensions(outputFile);
+      if (meetsImageQuality(dims, imageQuality)) return; // Nano Banana 3 bản =s0 thường đã là 2K (1530x2720), xong ngay không cần mở menu Download
+      log(`Ảnh tải thẳng có kích thước ${dims ? `${dims.width}×${dims.height}` : 'chưa rõ'} — chuyển sang tải bản ${imageQuality} qua menu Download`);
+    } catch (e) {
+      console.error('Tải thẳng từ Flow lỗi, chuyển sang menu Download:', e.message);
+    }
+  }
+  // Ảnh cần phóng to 2K / 4K mà bản tải thẳng chưa đạt chuẩn (hoặc chưa tải được) -> dùng menu Download (giữ CDP chống Save As)
   if (kind === 'image' && imageQuality) {
     try {
       await downloadViaMenu(page, tile, outputFile, new RegExp('^' + imageQuality, 'i'), 180_000);
       return;
     } catch (e) {
-      console.error(`Tải ảnh ${imageQuality} từ Flow lỗi, dùng ảnh gốc:`, e.message);
-      log(`Không tải được bản ${imageQuality} (${e.message.slice(0, 80)}), dùng ảnh gốc 1K`);
+      if (directOk && fs.existsSync(outputFile)) {
+        console.error(`Tải ảnh ${imageQuality} từ Flow lỗi, giữ bản gốc đã tải:`, e.message);
+        log(`Không tải được bản ${imageQuality} qua menu (${e.message.split('\n')[0].slice(0, 80)}), giữ ảnh gốc đã tải`);
+        await dismissOverlays(page);
+        return;
+      }
+      console.error(`Tải ảnh ${imageQuality} từ Flow lỗi:`, e.message);
       await dismissOverlays(page);
     }
   }
-  // Ô ảnh CŨ trong lưới (dự án vừa tải lại) chỉ còn ảnh thu nhỏ: src kết thúc bằng "=s512-rw" (286×512 webp) -> không lấy
-  // thẳng src mà tải bản gốc qua menu Download ("1K Original size"). Ô vừa tạo xong thì src là ảnh gốc 1K, lấy thẳng được.
-  const isThumb = kind === 'image' && /=s\d+(-[a-z0-9]+)*(\?|$)/i.test(src || '');
-  if (src && !isThumb) {
-    try {
-      await fetchToFile(src, outputFile);
-      return;
-    } catch (e) {
-      console.error('Tải thẳng từ Flow lỗi, chuyển sang menu Download:', e.message);
-    }
-  }
+  if (directOk) return;
   // Cách 2: menu "More options" -> Download (ảnh: "1K Original size", video: bản gốc)
   try {
     await downloadViaMenu(page, tile, outputFile, /720p|Original|1080p/i, 120_000);
   } catch (e) {
-    if (!isThumb) throw e;
+    if (!isThumb || !src) throw e;
     // Menu cũng lỗi -> đành lấy ảnh thu nhỏ còn hơn không có gì
     console.error('Tải ảnh gốc qua menu Download lỗi, dùng ảnh thu nhỏ:', e.message);
     log('Không tải được ảnh gốc từ Flow, dùng ảnh thu nhỏ');
@@ -1515,55 +1699,123 @@ async function downloadFailureNotice(page) {
   return text.replace(/^(error|warning)\s+/i, '').replace(/\s*Dismiss$/i, '');
 }
 
-// Menu "More options" -> Download (-> mục chất lượng nếu có) của 1 ô kết quả, lưu file tải về vào outputFile
-// qualityRe bắt đầu bằng "^" = bắt buộc có đúng mục đó (không có thì báo lỗi để nơi gọi rơi về bản gốc);
-// onPick(nhãn mục đã bấm, vd. "1080p Upscaled · 5 credits") để ghi tiến trình.
+// Menu "More options" -> Download (-> mục chất lượng nếu có) của 1 ô kết quả, lưu file tải về vào outputFile.
+// Mở Browser CDP session và GIỮ NGUYÊN suốt quá trình bấm & chờ tải để Chrome không hiện hộp thoại "Save As" dù
+// Preferences đặt prompt_for_download: true; chỉ detach sau khi file đã lưu xong.
 export async function downloadViaMenu(page, tile, outputFile, qualityRe, timeout, { onPick = () => {} } = {}) {
-  // Nút "More options" chỉ hiện khi rê chuột vào ô, mà rê chuột không ăn nếu tab Flow không ở phía trước
-  // (lúc tải thường là vài phút sau khi bấm tạo, người dùng có thể đã chuyển tab)
   await page.bringToFront().catch(() => {});
   await dismissOverlays(page);
-  // Thông báo lỗi tải của lần trước còn treo trên màn hình -> đóng đi để không tính nhầm cho lần tải này
   if (await downloadFailureNotice(page)) await sleep(600);
-  await tile.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
-  await tile.hover({ timeout: 5000 }).catch(() => {});
-  await tile.getByRole('button', { name: 'More options' }).click({ timeout: 10_000 });
-  const required = qualityRe.source.startsWith('^');
-  const waitDownload = page.waitForEvent('download', { timeout });
-  waitDownload.catch(() => {}); // lỗi được ném lại ở dưới; tránh "unhandled rejection" khi bước chọn mục lỗi trước
-  await page.getByRole('menuitem', { name: /Download/i }).first().click({ timeout: 10_000 });
-  // Tên mục có biểu tượng đứng trước ("1080p Upscaled · 5 credits") -> so theo chữ hiển thị của từng mục
-  const items = page.getByRole('menuitem');
-  let picked = null;
-  for (let i = 0; i < 10 && picked === null; i++) {
-    const texts = (await items.allInnerTexts().catch(() => [])).map((t) => t.replace(/\s+/g, ' ').trim());
-    const idx = texts.findIndex((t) => qualityRe.test(t));
-    if (idx >= 0) picked = { idx, label: texts[idx] };
-    else await sleep(300);
-  }
-  if (picked) {
-    onPick(picked.label);
-    await items.nth(picked.idx).click({ timeout: 10_000 });
-  } else if (required) {
-    await dismissOverlays(page);
-    throw new Error(`Flow không có mục tải "${qualityRe.source.slice(1)}" cho kết quả này`);
-  }
-  // Chờ file tải về; song song để ý thông báo lỗi của Flow để dừng ngay thay vì chờ hết `timeout`
+
+  const dlDir = fs.mkdtempSync(path.join(DIRS.tmp, 'flow-dl-'));
+  let cdp = null;
+  let cdpTimer = null;
   let settled = false;
-  const failure = (async () => {
-    while (!settled) {
-      await sleep(1500);
-      const notice = settled ? null : await downloadFailureNotice(page);
-      if (notice) throw new Error(`Flow báo: ${notice}`);
-    }
-    return null;
-  })();
-  failure.catch(() => {});
+
+  const ownerBrowser = page.context().browser() || browser;
   try {
-    const dl = await Promise.race([waitDownload, failure]);
-    await dl.saveAs(outputFile);
+    if (ownerBrowser?.newBrowserCDPSession) {
+      cdp = await ownerBrowser.newBrowserCDPSession();
+    } else {
+      cdp = await page.context().newCDPSession(page);
+    }
+    await cdp.send('Browser.setDownloadBehavior', {
+      behavior: 'allowAndName',
+      downloadPath: dlDir,
+      eventsEnabled: true,
+    });
+  } catch (e) {
+    await cdp?.detach().catch(() => {});
+    cdp = null;
+  }
+
+  // Ngăn Flow dùng File System Access API (window.showSaveFilePicker) để luôn tải qua luồng Chrome chuẩn
+  await page.evaluate(() => {
+    try { delete window.showSaveFilePicker; } catch {}
+  }).catch(() => {});
+
+  const seenGuids = new Set();
+  const cdpDownload = cdp
+    ? new Promise((resolve, reject) => {
+        cdpTimer = setTimeout(() => reject(new Error(`Quá thời gian chờ tải file từ Flow (${Math.round(timeout / 1000)}s)`)), timeout);
+        cdp.on('Browser.downloadWillBegin', (ev) => {
+          if (ev?.guid) seenGuids.add(ev.guid);
+        });
+        cdp.on('Browser.downloadProgress', (ev) => {
+          if (settled || !ev) return;
+          if (seenGuids.size > 0 && ev.guid && !seenGuids.has(ev.guid)) return;
+          if (ev.state === 'completed') {
+            resolve({ kind: 'cdp', guid: ev.guid || [...seenGuids][0] || '' });
+          } else if (ev.state === 'canceled') {
+            reject(new Error('Trình duyệt đã huỷ tải file từ Flow'));
+          }
+        });
+      })
+    : new Promise(() => {});
+  cdpDownload.catch(() => {});
+
+  const pwDownload = page.waitForEvent('download', { timeout }).then((dl) => ({ kind: 'pw', dl }));
+  pwDownload.catch(() => {});
+
+  try {
+    await tile.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await tile.hover({ timeout: 5000 }).catch(() => {});
+    await tile.getByRole('button', { name: 'More options' }).click({ timeout: 10_000 });
+    const required = qualityRe.source.startsWith('^');
+    await page.getByRole('menuitem', { name: /Download/i }).first().click({ timeout: 10_000 });
+
+    const items = page.getByRole('menuitem');
+    let picked = null;
+    for (let i = 0; i < 10 && picked === null; i++) {
+      const texts = (await items.allInnerTexts().catch(() => [])).map((t) => t.replace(/\s+/g, ' ').trim());
+      const idx = texts.findIndex((t) => qualityRe.test(t));
+      if (idx >= 0) picked = { idx, label: texts[idx] };
+      else await sleep(300);
+    }
+    if (picked) {
+      onPick(picked.label);
+      await items.nth(picked.idx).click({ timeout: 10_000 });
+    } else if (required) {
+      await dismissOverlays(page);
+      throw new Error(`Flow không có mục tải "${qualityRe.source.slice(1)}" cho kết quả này`);
+    }
+
+    const failure = (async () => {
+      while (!settled) {
+        await sleep(1500);
+        const notice = settled ? null : await downloadFailureNotice(page);
+        if (notice) throw new Error(`Flow báo: ${notice}`);
+      }
+      return null;
+    })();
+    failure.catch(() => {});
+
+    const winner = await Promise.race([cdpDownload, pwDownload, failure]);
+    if (winner?.kind === 'pw') {
+      await winner.dl.saveAs(outputFile);
+    } else if (winner?.kind === 'cdp') {
+      // Đợi hệ điều hành chốt ghi xong vào dlDir nếu vừa chạm state completed
+      let srcFile = null;
+      for (let i = 0; i < 10 && !srcFile; i++) {
+        const byGuid = winner.guid ? path.join(dlDir, winner.guid) : null;
+        if (byGuid && fs.existsSync(byGuid)) {
+          srcFile = byGuid;
+        } else {
+          const files = fs.readdirSync(dlDir).filter((f) => !/\.(crdownload|tmp|part)$/i.test(f));
+          if (files[0]) srcFile = path.join(dlDir, files[0]);
+        }
+        if (!srcFile) await sleep(150);
+      }
+      if (!srcFile || !fs.existsSync(srcFile)) throw new Error('Không tìm thấy file vừa tải về từ Flow');
+      const stat = fs.statSync(srcFile);
+      if (stat.size < 1000) throw new Error('File tải về từ Flow quá nhỏ hoặc bị hỏng');
+      fs.copyFileSync(srcFile, outputFile);
+    }
   } finally {
     settled = true;
+    if (cdpTimer) clearTimeout(cdpTimer);
+    await cdp?.detach().catch(() => {});
+    fs.rmSync(dlDir, { recursive: true, force: true });
   }
 }
 

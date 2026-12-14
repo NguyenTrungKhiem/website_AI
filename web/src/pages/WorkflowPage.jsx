@@ -2,13 +2,15 @@
 // nên thêm quy trình mới ở server/workflows là tự có trang riêng.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { AssetPicker, BackViewControl, CaptionModePicker, ConfirmButton, FileDrop, ImageZoom, JobCard, JobList, MAX_CAPTION_TEXT, PromptVersionPicker, cleanCaptionText, fmt, useAction } from '../components.jsx';
+import { AssetPicker, BackViewControl, CaptionModePicker, ConfirmButton, FileDrop, FlowImageModelBar, ImageZoom, JobCard, JobList, MAX_CAPTION_TEXT, PromptVersionPicker, cleanCaptionText, fmt, useAction } from '../components.jsx';
 import FashionSalesView from './FashionSalesView.jsx';
 import MaleOutfits, { emptyLook } from './MaleOutfits.jsx';
 import ModelOutfitsEditor, { emptyModelOutfit, validateModelOutfitsClient } from './ModelOutfitsEditor.jsx';
 import SetPieces, { BOTTOM_LABELS } from './SetPieces.jsx';
 import SunoAudioPanel from './SunoAudioPanel.jsx';
+import ShopBatchPanel from './ShopBatchPanel.jsx';
 import TikTokSlidesModal from './TikTokSlidesModal.jsx';
+import { BADGE_FONTS, BADGE_FRAMES, BADGE_TONES, DEFAULT_BRAND_LOGO_POS, ensureBadgeFontLoaded, fontConfigOf, renderBadgeData, renderBadgePng, renderBrandTextData, renderBrandTextPng } from '../badgeRenderer.js';
 
 function initInputsForWorkflow(wf, saved = {}) {
   const next = { ...(saved || {}) };
@@ -47,6 +49,27 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   const [clipInputs, setClipInputs] = useState(() => savedWfDraft?.clipInputs || {}); // ảnh riêng từng đoạn: { [clipId]: { [key]: assetId } }
   const [options, setOptions] = useState(() => savedWfDraft?.options || Object.fromEntries(wf.options.map((o) => [o.key, o.default])));
   const { busy, error, run } = useAction();
+
+  // Tự động chọn KOL (kol-nu / kol-nam) & lấy con trỏ xoay vòng bối cảnh cho module Ảnh model mặc đồ
+  const isLookbook = !!wf.modelOutfits;
+  const lookbookOutfitLen = isLookbook && Array.isArray(inputs[wf.modelOutfits.key]) && inputs[wf.modelOutfits.key].length ? inputs[wf.modelOutfits.key].length : 5;
+  const [autoSetup, setAutoSetup] = useState(null);
+  const autoKolRef = useRef({});
+  const refreshAutoSetup = (cnt = lookbookOutfitLen) => {
+    if (!isLookbook) return;
+    api.lookbookAutoSetup(wf.id, Math.max(1, cnt || 5)).then(setAutoSetup).catch(() => {});
+  };
+  useEffect(() => {
+    refreshAutoSetup(lookbookOutfitLen);
+  }, [wf.id, isLookbook, lookbookOutfitLen, state.assets.length, JSON.stringify(state.bgRotation?.[wf.id] || null)]);
+  useEffect(() => {
+    if (!isLookbook || !autoSetup?.kol?.assetId) return;
+    const hasCurrentModel = inputs.model && state.assets.some((a) => a.id === inputs.model);
+    if (!hasCurrentModel && !autoKolRef.current[wf.id]) {
+      autoKolRef.current[wf.id] = true;
+      setInputs((prev) => ({ ...(prev || {}), model: autoSetup.kol.assetId }));
+    }
+  }, [isLookbook, wf.id, autoSetup?.kol?.assetId, inputs.model, state.assets]);
 
   // Tự động lưu nháp dữ liệu vào localStorage khi người dùng chọn/nhập
   useEffect(() => {
@@ -151,15 +174,18 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
     ? selectedClips.filter((c) => perClip.some((inp) => inp.required && !clipInputs[c.id]?.[inp.key])).length
     : 0;
 
-  const start = () =>
+  const start = (overrideInputs = null) =>
     run(async () => {
+      const cleanOverride = overrideInputs && typeof overrideInputs === 'object' && !overrideInputs.nativeEvent && !overrideInputs.preventDefault ? overrideInputs : null;
+      const base = cleanOverride || inputs;
       const payloadInputs = modelOutfitsKey
-        ? { ...inputs, [modelOutfitsKey]: modelOutfits }
+        ? { ...base, [modelOutfitsKey]: cleanOverride?.[modelOutfitsKey] || modelOutfits }
         : looksKey
-          ? { ...inputs, [looksKey]: looks }
-          : inputs;
-      await api.createRun({ workflowId: wf.id, sourceId, clipIds, inputs: payloadInputs, clipInputs, options: effectiveOptions });
+          ? { ...base, [looksKey]: looks }
+          : base;
+      const created = await api.createRun({ workflowId: wf.id, sourceId, clipIds, inputs: payloadInputs, clipInputs, options: effectiveOptions });
       await refresh();
+      return created;
     });
 
   return (
@@ -179,6 +205,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
         Đang tạo bằng: <b>{engine === 'mock' ? 'engine giả (thử nghiệm)' : 'Google Flow tự động'}</b>
         {' · '}<a onClick={() => go('settings')}>cài đặt</a>
       </p>
+      {engine !== 'mock' && <FlowImageModelBar state={state} refresh={refresh} />}
 
       {!noVideo && <div className="card stack">
         <div className="row between">
@@ -230,18 +257,63 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
             const label = (limited ? inp.label.replace(/chọn \d+[–-]\d+/, `chọn ${ruleNeed}`) : inp.label)
               + (limited && rule.outfitLabels ? ` — ${rule.outfitLabels.map((l, i) => `ảnh ${i + 1} = ${l.toUpperCase()}`).join(', ')}` : '');
             return (
-              <AssetPicker
-                key={inp.key}
-                kind={inp.kind}
-                label={label + (inp.required || inp.requiredUi ? ' *' : '')}
-                assets={state.assets}
-                multiple={!!inp.multiple}
-                hide={inp.hideBackViews ? (a) => a.isBackView || /Mặt sau Flow/.test(a.name || '') : null}
-                value={inputs[inp.key] || (inp.multiple ? [] : null)}
-                onChange={(v) => setInputs((s) => ({ ...s, [inp.key]: inp.multiple && max && Array.isArray(v) ? v.slice(0, max) : v }))}
-                refresh={refresh}
-                state={state}
-              />
+              <div key={inp.key} className="stack" style={{ gap: 6 }}>
+                {isLookbook && inp.key === 'backgrounds' && (
+                  <div className="bg-rotation-bar">
+                    <div className="small">
+                      <b>🔄 Xoay vòng bối cảnh ({wf.tab?.label || 'Tab'}):</b>{' '}
+                      {autoSetup?.backgrounds?.total > 0 ? (
+                        <>
+                          tiếp theo <b>#{autoSetup.backgrounds.startNumber}–#{autoSetup.backgrounds.endNumber}</b> / {autoSetup.backgrounds.total} cảnh (ưu tiên bản sạch)
+                        </>
+                      ) : (
+                        <span className="muted">chưa có bối cảnh</span>
+                      )}
+                    </div>
+                    <div className="row gap-xs">
+                      {autoSetup?.backgrounds?.ids?.length > 0 && (
+                        <button
+                          type="button"
+                          className="small-btn primary-outline"
+                          onClick={() => setInputs((s) => ({ ...s, backgrounds: autoSetup.backgrounds.ids.slice() }))}
+                          title="Chọn đúng bộ bối cảnh tăng dần tiếp theo theo số Bộ trang phục"
+                        >
+                          Chọn nhanh {autoSetup.backgrounds.ids.length} cảnh tiếp theo
+                        </button>
+                      )}
+                      {autoSetup?.backgrounds?.total > 0 && (
+                        <button
+                          type="button"
+                          className="small-btn"
+                          disabled={busy}
+                          onClick={() => run(async () => {
+                            const next = await api.resetLookbookBackgrounds(wf.id, 0);
+                            setAutoSetup(next);
+                            if (next?.backgrounds?.ids?.length) {
+                              setInputs((s) => ({ ...s, backgrounds: next.backgrounds.ids.slice() }));
+                            }
+                            await refresh();
+                          })}
+                          title="Đưa con trỏ xoay vòng bối cảnh của tab này về lại #1"
+                        >
+                          ↺ Về #1
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <AssetPicker
+                  kind={inp.kind}
+                  label={label + (inp.required || inp.requiredUi ? ' *' : '')}
+                  assets={state.assets}
+                  multiple={!!inp.multiple}
+                  hide={inp.hideBackViews ? (a) => a.isBackView || /Mặt sau Flow/.test(a.name || '') : null}
+                  value={inputs[inp.key] || (inp.multiple ? [] : null)}
+                  onChange={(v) => setInputs((s) => ({ ...s, [inp.key]: inp.multiple && max && Array.isArray(v) ? v.slice(0, max) : v }))}
+                  refresh={refresh}
+                  state={state}
+                />
+              </div>
             );
           })}
         </div>
@@ -292,13 +364,28 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
           />
         )}
         {wf.modelOutfits && (
-          <ModelOutfitsEditor
-            config={wf.modelOutfits}
-            value={modelOutfits}
-            onChange={(v) => setInputs((s) => ({ ...s, [wf.modelOutfits.key]: v }))}
-            state={state}
-            refresh={refresh}
-          />
+          <>
+            <ShopBatchPanel
+              wfId={wf.id}
+              gender={wf.modelOutfits.gender}
+              slots={wf.modelOutfits.slots}
+              state={state}
+              refresh={refresh}
+              inputs={inputs}
+              setInputs={setInputs}
+              modelOutfits={modelOutfits}
+              autoSetup={autoSetup}
+              onRefreshAuto={refreshAutoSetup}
+              onStartRun={start}
+            />
+            <ModelOutfitsEditor
+              config={wf.modelOutfits}
+              value={modelOutfits}
+              onChange={(v) => setInputs((s) => ({ ...s, [wf.modelOutfits.key]: v }))}
+              state={state}
+              refresh={refresh}
+            />
+          </>
         )}
       </div>
 
@@ -825,7 +912,7 @@ function SceneTable({ run: r, jobs, refresh }) {
 
 // Ảnh kết quả của quy trình chỉ làm ảnh: mỗi ảnh là thẻ job thu gọn (xem, Thử lại, chọn lần tạo) + tải về + lưu làm ảnh model
 // + chế độ gom bài TikTok Photo Mode (mặc định 5 slide/bài): Tải ZIP theo bài hoặc Đăng/Lên lịch Carousel qua Zernio.
-function OutputGallery({ run: r, jobs, state, refresh }) {
+function OutputGallery({ run: r, jobs, state, refresh, onOpenProducts = null }) {
   const { busy, error, run } = useAction();
   const byId = useMemo(() => Object.fromEntries(jobs.map((j) => [j.id, j])), [jobs]);
   const [savedMsg, setSavedMsg] = useState('');
@@ -889,8 +976,12 @@ function OutputGallery({ run: r, jobs, state, refresh }) {
           <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
             <a onClick={() => setZoom({ key: o.key, coded: false })} title="Xem ảnh to">🔍 Phóng to</a>
             <a href={o.outputUrl} download>Tải về</a>
-            {o.codedUrl && <a href={o.codedUrl} download title="Ảnh kết quả đã in đủ mã sản phẩm">🏷️ Tải ảnh có mã</a>}
-            {codes.length > 0 && o.codedStale && <span className="warn-text" title="Mã / vị trí / font đổi — sẽ in lại khi lần chạy tiếp tục">⚠ chưa in mã mới</span>}
+            {o.codedUrl && (
+              <a href={o.codedUrl} download title={o.codedHasLogo ? 'Ảnh kết quả đã in mã & logo thương hiệu' : 'Ảnh kết quả đã in đủ mã sản phẩm'}>
+                {codes.length > 0 ? '🏷️ Tải ảnh có mã' : '🖼️ Tải ảnh có logo'}
+              </a>
+            )}
+            {(codes.length > 0 || o.codedWantedLogo) && o.codedStale && <span className="warn-text" title="Mã / logo / vị trí / font đổi — sẽ in lại khi lần chạy tiếp tục">⚠ chưa in bản mới</span>}
             {o.assetId && <a onClick={() => saveAs(o.assetId, 'model')} title="Sao chép vào thư viện ảnh model để dùng cho AI Dancing / Thay trang phục">Lưu làm ảnh model</a>}
           </div>
         )}
@@ -918,9 +1009,9 @@ function OutputGallery({ run: r, jobs, state, refresh }) {
                 <input type="number" min={2} max={35} style={{ width: 52 }} value={perPost} onChange={(e) => setPerPost(e.target.value)} />
               </label>
             )}
-            <label className="check small" title="Ưu tiên đóng gói / đăng bản đã in mã sản phẩm (nếu có)">
+            <label className="check small" title="Ưu tiên đóng gói / đăng bản đã in mã sản phẩm & logo thương hiệu (nếu có)">
               <input type="checkbox" checked={useCodedZip} onChange={(e) => setUseCodedZip(e.target.checked)} />
-              Bản có mã
+              Bản có mã / logo
             </label>
             <button type="button" className="small-btn" disabled={busy} onClick={() => downloadZip('all')} title="Tải toàn bộ ảnh dạng .jpg chia sẵn từng thư mục Bài-01, Bài-02…">
               {busy ? '⏳ Đang nén ZIP…' : `📦 Tải ZIP (${slidePacks.length} bài)`}
@@ -990,7 +1081,7 @@ function OutputGallery({ run: r, jobs, state, refresh }) {
         >
           {zoomOut.codedUrl && (
             <button className="small" onClick={() => setZoom((z) => ({ ...z, coded: !z.coded }))}>
-              {zoom.coded ? 'Xem ảnh gốc' : '🏷️ Xem ảnh có mã'}
+              {zoom.coded ? 'Xem ảnh gốc' : (zoomOut.codes?.length ? '🏷️ Xem ảnh có mã' : '🖼️ Xem ảnh có logo')}
             </button>
           )}
         </ImageZoom>
@@ -1002,6 +1093,7 @@ function OutputGallery({ run: r, jobs, state, refresh }) {
           state={state}
           refresh={refresh}
           onClose={() => setSlideModalPacks(null)}
+          onOpenProducts={onOpenProducts}
         />
       )}
       <small className="muted">Bấm vào ảnh hoặc 🔍 để phóng to. Ảnh được tải về từ Flow ở bản 2K Upscaled (≈1536×2752). Chọn chế độ <b>🎞️ Bài TikTok Slide</b> để gom {perPost} ảnh thành 1 bài trượt Photo Mode, tải ZIP JPG hoặc đăng thẳng qua Zernio.{r.hasProductInputs && <> Bấm <b>🏷️ Mã & sản phẩm</b> để đặt mã cho từng món và xuất Excel DiamondShop.</>}</small>
@@ -1054,42 +1146,7 @@ function PreviewGallery({ run: r, jobs, refresh }) {
   );
 }
 
-// ---------- Mã & sản phẩm (Ảnh model mặc đồ): nhiều khung mã + font chữ cá tính dễ đọc + Excel cho DiamondShop ----------
-const BADGE_STYLES = {
-  boutique_female: {
-    label: '✨ Boutique Nữ (Quicksand)',
-    font: "'Quicksand', 'Segoe UI', sans-serif",
-    bg: 'rgba(24, 15, 30, 0.72)',
-    border: 'rgba(255, 236, 244, 0.82)',
-    color: '#ffffff',
-    pill: true,
-  },
-  editorial_serif: {
-    label: '🌷 Tạp chí (Playfair)',
-    font: "'Playfair Display', Georgia, serif",
-    bg: 'rgba(28, 22, 18, 0.72)',
-    border: 'rgba(248, 232, 208, 0.78)',
-    color: '#fffaf2',
-    pill: false,
-  },
-  modern_male: {
-    label: '⚡ Hiện đại / Nam (Space Grotesk)',
-    font: "'Space Grotesk', 'Montserrat', 'Segoe UI', sans-serif",
-    bg: 'rgba(12, 16, 22, 0.78)',
-    border: 'rgba(255, 255, 255, 0.45)',
-    color: '#ffffff',
-    pill: false,
-  },
-  classic: {
-    label: '⬜ Cổ điển',
-    font: "'Segoe UI', Roboto, Arial, sans-serif",
-    bg: 'rgba(0, 0, 0, 0.55)',
-    border: null,
-    color: '#ffffff',
-    pill: false,
-  },
-};
-
+// ---------- Mã & sản phẩm (Ảnh model mặc đồ): nhiều font chữ ký kiểu Laurel + khung hoa lá / không khung + Excel ----------
 const normalizeCodeInput = (v) =>
   String(v || '')
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -1107,67 +1164,22 @@ function badgeDisplayText(row, codeVal, showSlotPrefix) {
   return cleanCode || row?.slotShort || 'MÃ';
 }
 
-function badgeMetrics(frameH, scale = 1) {
-  const font = Math.max(10, Math.round((frameH || 1280) * 0.036 * (Number(scale) || 1)));
-  return { font, padX: Math.round(font * 0.62), padY: Math.round(font * 0.34), radius: Math.round(font * 0.38) };
-}
-function roundRectPath(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  if (ctx.roundRect) return ctx.roundRect(x, y, w, h, r);
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-// PNG (data URL) của khung mã theo đúng font + phong cách đã chọn ở kích thước thật 2K
-function renderBadgePng(text, frame, scale, styleId = 'boutique_female') {
-  const st = BADGE_STYLES[styleId] || BADGE_STYLES.boutique_female;
-  const m = badgeMetrics(frame.height, scale);
-  const canvas = document.createElement('canvas');
-  let ctx = canvas.getContext('2d');
-  ctx.font = `700 ${m.font}px ${st.font}`;
-  const textW = Math.ceil(ctx.measureText(text).width);
-  canvas.width = textW + m.padX * 2;
-  canvas.height = Math.round(m.font * 1.28) + m.padY * 2;
-  ctx = canvas.getContext('2d');
-
-  const r = st.pill ? canvas.height / 2 : m.radius;
-  const lw = st.border ? Math.max(1.5, Math.round(m.font * 0.045)) : 0;
-  roundRectPath(ctx, lw / 2, lw / 2, canvas.width - lw, canvas.height - lw, Math.max(1, r - lw / 2));
-  ctx.fillStyle = st.bg;
-  ctx.fill();
-  if (st.border && lw > 0) {
-    ctx.strokeStyle = st.border;
-    ctx.lineWidth = lw;
-    ctx.stroke();
-  }
-
-  ctx.font = `700 ${m.font}px ${st.font}`;
-  ctx.fillStyle = st.color;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  ctx.shadowBlur = Math.max(2, Math.round(m.font * 0.08));
-  ctx.shadowOffsetY = 1;
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + m.font * 0.03);
-  return canvas.toDataURL('image/png');
-}
-
-// Xem trước đồng thời TẤT CẢ khung mã của 1 Bộ trên cùng 1 ảnh kết quả; bấm/kéo thả trực tiếp từng khung mã!
-function MultiBadgePreview({ frameUrl, frame, badges, activeKey, styleId, onSelectKey, onChange }) {
+// Xem trước đồng thời TẤT CẢ khung mã + Logo thương hiệu của 1 Bộ bằng chính canvas renderer (WYSIWYG 100% khớp ảnh 2K); kéo thả trực tiếp!
+function MultiBadgePreview({ frameUrl, frame, badges, activeKey, badgePrefs, fontTick, onSelectKey, onChange, brandLogo = null, onBrandLogoChange = null }) {
   const ref = useRef();
   const dragKeyRef = useRef(null);
   const [draggingKey, setDraggingKey] = useState(null);
-  const st = BADGE_STYLES[styleId] || BADGE_STYLES.boutique_female;
 
   const ar = frame.width / frame.height || 9 / 16;
   let h = 260;
   let pw = Math.round(h * ar);
   if (pw > 330) { pw = 330; h = Math.round(pw / ar); }
   const k = h / frame.height;
+
+  const badgeVisuals = useMemo(
+    () => badges.map((b) => ({ ...b, rendered: renderBadgeData(b.text, frame, b.scale, badgePrefs) })),
+    [badges, frame.height, frame.width, badgePrefs.style, badgePrefs.frame, badgePrefs.tone, badgePrefs.softCase, fontTick],
+  );
 
   const coordsOf = (e) => {
     const rect = ref.current.getBoundingClientRect();
@@ -1181,6 +1193,13 @@ function MultiBadgePreview({ frameUrl, frame, badges, activeKey, styleId, onSele
   const down = (e, targetKey = null) => {
     e.preventDefault();
     e.stopPropagation();
+    if (targetKey === '__brand_logo__') {
+      dragKeyRef.current = '__brand_logo__';
+      setDraggingKey('__brand_logo__');
+      ref.current.setPointerCapture?.(e.pointerId);
+      onBrandLogoChange?.(coordsOf(e));
+      return;
+    }
     const chosen = targetKey || activeInGroup;
     if (!chosen) return;
     dragKeyRef.current = chosen;
@@ -1191,6 +1210,10 @@ function MultiBadgePreview({ frameUrl, frame, badges, activeKey, styleId, onSele
   };
   const move = (e) => {
     if (!dragKeyRef.current) return;
+    if (dragKeyRef.current === '__brand_logo__') {
+      onBrandLogoChange?.(coordsOf(e));
+      return;
+    }
     onChange(dragKeyRef.current, coordsOf(e));
   };
   const up = () => {
@@ -1207,51 +1230,88 @@ function MultiBadgePreview({ frameUrl, frame, badges, activeKey, styleId, onSele
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
-      title="Kéo từng khung mã để đổi vị trí (bấm nền ảnh để di chuyển mã đang chọn)"
+      title="Kéo từng khung mã hoặc logo thương hiệu để đặt đúng vị trí"
     >
       {frameUrl ? <img src={frameUrl} alt="" draggable={false} /> : <div className="no-frame">Chưa có ảnh kết quả (đang render)</div>}
-      {badges.map((b) => {
-        const m = badgeMetrics(frame.height, b.scale);
+      {badgeVisuals.map((b) => {
         const isActive = badges.length > 1 && b.key === activeKey;
         return (
           <div
             key={b.key}
-            className={`code-badge ${styleId}` + (isActive ? ' active-badge' : '')}
+            className={'code-badge canvas-badge' + (isActive ? ' active-badge' : '')}
             onPointerDown={(e) => down(e, b.key)}
             style={{
               left: `${b.x * 100}%`,
               top: `${b.y * 100}%`,
-              fontSize: Math.max(6, m.font * k),
-              fontFamily: st.font,
-              background: st.bg,
-              color: st.color,
-              border: st.border ? `1px solid ${st.border}` : 'none',
-              padding: `${m.padY * k}px ${m.padX * k}px`,
-              borderRadius: st.pill ? 999 : m.radius * k,
+              width: Math.max(12, Math.round(b.rendered.width * k)),
+              height: Math.max(8, Math.round(b.rendered.height * k)),
               opacity: b.hasCode ? 1 : 0.45,
             }}
-            title={`Kéo để đặt vị trí cho ${b.text}`}
+            title={`Kéo để đặt vị trí cho ${b.rendered.displayText || b.text}`}
           >
-            {b.text}
+            <img src={b.rendered.dataUrl} alt="" draggable={false} />
           </div>
         );
       })}
+      {brandLogo?.enabled && brandLogo.previewUrl && (() => {
+        const bwPx = Math.max(18, Math.round((brandLogo.widthPx || 100) * k));
+        const bhPx = brandLogo.type === 'text' && brandLogo.heightPx
+          ? Math.max(10, Math.round(brandLogo.heightPx * k))
+          : null;
+        const halfW = Math.min(0.49, (bwPx / 2 + 2) / (pw || 1));
+        const halfH = Math.min(0.49, ((bhPx || bwPx * 0.55) / 2 + 2) / (h || 1));
+        const cx = Math.min(1 - halfW, Math.max(halfW, brandLogo.x ?? DEFAULT_BRAND_LOGO_POS.x));
+        const cy = Math.min(1 - halfH, Math.max(halfH, brandLogo.y ?? DEFAULT_BRAND_LOGO_POS.y));
+        return (
+          <div
+            className={'code-badge canvas-badge brand-logo-badge' + (draggingKey === '__brand_logo__' ? ' active-badge' : '')}
+            onPointerDown={(e) => down(e, '__brand_logo__')}
+            style={{
+              left: `${cx * 100}%`,
+              top: `${cy * 100}%`,
+              width: bwPx,
+              ...(bhPx ? { height: bhPx } : { height: 'auto' }),
+              opacity: brandLogo.opacity ?? 1,
+            }}
+            title="Kéo logo thương hiệu để đặt đè lên ngôi sao Gemini ở góc phải dưới"
+          >
+            <img src={brandLogo.previewUrl} alt="Logo thương hiệu" draggable={false} />
+          </div>
+        );
+      })()}
     </div>
   );
 }
 
 // Bảng "Mã & sản phẩm": hỗ trợ nhiều sản phẩm trên cùng 1 ảnh (Áo Trái trên, Quần/Váy Phải trên, Khoác/Túi đối xứng)
-// + 4 bộ font chữ cá tính dễ nhìn + xuất Excel 5 cột chuẩn DiamondShop.
-function ProductCodeSheet({ run: r, refresh, onClose }) {
+// + 10 font chữ ký & serif + 6 kiểu khung hoa lá / không khung + logo thương hiệu che Gemini + xuất Excel 6 cột DiamondShop.
+function ProductCodeSheet({ run: r, state, refresh, onClose }) {
+  const isMale = r.workflow === 'anh-model-nam';
   const [frame, setFrame] = useState(null);
   const [rows, setRows] = useState(null);
-  const [badgeStyle, setBadgeStyle] = useState(() => (r.workflow === 'anh-model-nam' ? 'modern_male' : 'boutique_female'));
+  const [badgeStyle, setBadgeStyle] = useState(() => (isMale ? 'modern_male' : 'laurel_script'));
+  const [badgeFrame, setBadgeFrame] = useState(() => (isMale ? 'boutique_pill' : 'laurel_wreath'));
+  const [badgeTone, setBadgeTone] = useState('light');
+  const [softCase, setSoftCase] = useState(() => !isMale);
   const [showSlotPrefix, setShowSlotPrefix] = useState(true);
+  const [brandLogo, setBrandLogo] = useState(() => ({ ...DEFAULT_BRAND_LOGO_POS, enabled: false, type: 'image', assetId: null, text: '' }));
+  const [saveLogoDefault, setSaveLogoDefault] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadedLogos, setUploadedLogos] = useState({});
+  const [fontTick, setFontTick] = useState(0);
   const [activeKey, setActiveKey] = useState(null);
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(null);
   const [copied, setCopied] = useState(false);
   const { busy, error, run, setError } = useAction();
+
+  const logoAssets = useMemo(() => (state?.assets || []).filter((a) => a.kind === 'logo'), [state?.assets]);
+
+  useEffect(() => {
+    let alive = true;
+    ensureBadgeFontLoaded(badgeStyle).then(() => alive && setFontTick((n) => n + 1));
+    return () => { alive = false; };
+  }, [badgeStyle]);
 
   useEffect(() => {
     let alive = true;
@@ -1261,11 +1321,52 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
         setFrame(d.frame);
         setRows(d.rows);
         if (d.badgePrefs?.style) setBadgeStyle(d.badgePrefs.style);
+        if (d.badgePrefs?.frame) setBadgeFrame(d.badgePrefs.frame);
+        if (d.badgePrefs?.tone) setBadgeTone(d.badgePrefs.tone);
+        if (typeof d.badgePrefs?.softCase === 'boolean') setSoftCase(d.badgePrefs.softCase);
         if (typeof d.badgePrefs?.showSlotPrefix === 'boolean') setShowSlotPrefix(d.badgePrefs.showSlotPrefix);
+        if (d.badgePrefs?.brandLogo) setBrandLogo(d.badgePrefs.brandLogo);
+        if (typeof d.brandLogoDefaultSaved === 'boolean') setSaveLogoDefault(d.brandLogoDefaultSaved);
       })
       .catch((e) => alive && setError(e.message));
     return () => { alive = false; };
   }, [r.id]);
+
+  const patchLogo = (patch) => {
+    setBrandLogo((cur) => ({ ...(cur || DEFAULT_BRAND_LOGO_POS), ...patch }));
+    setDirty(true);
+  };
+
+  const handleToggleLogo = (enabled) => {
+    const firstLogoId = logoAssets[0]?.id || state?.settings?.watermarkImageId || null;
+    if (enabled && brandLogo?.type !== 'text' && !brandLogo?.assetId && firstLogoId) {
+      patchLogo({ enabled, type: 'image', assetId: firstLogoId });
+    } else if (enabled && brandLogo?.type !== 'text' && !brandLogo?.assetId && !firstLogoId && brandLogo?.text?.trim()) {
+      patchLogo({ enabled, type: 'text' });
+    } else {
+      patchLogo({ enabled });
+    }
+  };
+
+  const handleUploadLogo = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingLogo(true);
+    setError(null);
+    try {
+      const asset = await api.uploadAsset('logo', file);
+      if (asset?.id && asset?.url) {
+        setUploadedLogos((m) => ({ ...m, [asset.id]: asset.url }));
+      }
+      await refresh();
+      patchLogo({ enabled: true, type: 'image', assetId: asset.id });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape' && e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'INPUT') onClose(); };
@@ -1354,6 +1455,50 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
     return [...map.values()];
   }, [rows]);
 
+  const badgePrefs = { style: badgeStyle, frame: badgeFrame, tone: badgeTone, softCase, showSlotPrefix };
+
+  const brandTextRendered = useMemo(() => {
+    if (!brandLogo?.enabled || brandLogo.type !== 'text') return null;
+    return renderBrandTextData(brandLogo.text || '@shop', frame || { width: 720, height: 1280 }, brandLogo.scale, { style: badgeStyle, tone: badgeTone });
+  }, [brandLogo?.enabled, brandLogo?.type, brandLogo?.text, brandLogo?.scale, frame?.width, frame?.height, badgeStyle, badgeTone, fontTick]);
+
+  const previewBrandLogo = useMemo(() => {
+    if (!brandLogo?.enabled) return null;
+    if (brandLogo.type === 'text') {
+      if (!brandTextRendered) return null;
+      return {
+        enabled: true,
+        type: 'text',
+        previewUrl: brandTextRendered.dataUrl,
+        widthPx: brandTextRendered.width,
+        heightPx: brandTextRendered.height,
+        x: brandLogo.x,
+        y: brandLogo.y,
+        scale: brandLogo.scale,
+        opacity: brandLogo.opacity,
+      };
+    }
+    const asset = logoAssets.find((a) => a.id === brandLogo.assetId);
+    const previewUrl = asset?.url || uploadedLogos[brandLogo.assetId] || null;
+    if (!previewUrl) return null;
+    return {
+      enabled: true,
+      type: 'image',
+      previewUrl,
+      widthPx: Math.max(36, Math.round((frame?.width || 720) * 0.14 * (brandLogo.scale || 1))),
+      x: brandLogo.x,
+      y: brandLogo.y,
+      scale: brandLogo.scale,
+      opacity: brandLogo.opacity,
+    };
+  }, [brandLogo, brandTextRendered, logoAssets, uploadedLogos, frame?.width]);
+
+  const logoValidationErr = useMemo(() => {
+    if (!brandLogo?.enabled) return null;
+    if (brandLogo.type === 'text') return !(brandLogo.text || '').trim() ? 'Nhập chữ thương hiệu trước khi lưu' : null;
+    return !brandLogo.assetId ? 'Chọn hoặc tải ảnh logo thương hiệu trước khi lưu' : null;
+  }, [brandLogo?.enabled, brandLogo?.type, brandLogo?.assetId, brandLogo?.text]);
+
   const payload = (withPng) =>
     Object.fromEntries(
       rows.map((x) => {
@@ -1365,14 +1510,13 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
             code: c,
             name: x.name,
             price: x.price,
-            description: x.description,
             commission: x.commission,
             affiliateUrl: x.affiliateUrl ?? '',
             badge: {
               x: x.badge.x,
               y: x.badge.y,
               scale: x.badge.scale,
-              png: withPng && c && frame ? renderBadgePng(text, frame, x.badge.scale, badgeStyle) : null,
+              png: withPng && c && frame ? renderBadgePng(text, frame, x.badge.scale, badgePrefs) : null,
               frameWidth: frame?.width,
               frameHeight: frame?.height,
             },
@@ -1390,12 +1534,34 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
 
   const save = () =>
     run(async () => {
-      if (document.fonts?.ready) await document.fonts.ready;
+      await ensureBadgeFontLoaded(badgeStyle);
+      const logoPayload = brandLogo
+        ? {
+            enabled: !!brandLogo.enabled,
+            type: brandLogo.type === 'text' ? 'text' : 'image',
+            assetId: brandLogo.assetId || null,
+            text: (brandLogo.text || '').trim(),
+            x: brandLogo.x,
+            y: brandLogo.y,
+            scale: brandLogo.scale,
+            opacity: brandLogo.opacity,
+            coverGemini: brandLogo.coverGemini !== false,
+            ...(brandLogo.enabled && brandLogo.type === 'text' && (brandLogo.text || '').trim() && frame
+              ? {
+                  png: renderBrandTextPng(brandLogo.text.trim(), frame, brandLogo.scale, { style: badgeStyle, tone: badgeTone }),
+                  frameWidth: frame.width,
+                  frameHeight: frame.height,
+                }
+              : {}),
+          }
+        : null;
       const res = await api.saveRunProducts(r.id, {
         products: payload(true),
-        badgePrefs: { style: badgeStyle, showSlotPrefix },
+        badgePrefs: { ...badgePrefs, ...(logoPayload ? { brandLogo: logoPayload } : {}) },
+        saveBrandLogoDefault: saveLogoDefault,
       });
       setRows(res.rows);
+      if (res.badgePrefs?.brandLogo) setBrandLogo(res.badgePrefs.brandLogo);
       setDirty(false);
       setSaved({ at: Date.now(), remerge: res.remerge });
       await refresh();
@@ -1426,15 +1592,18 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
   const printing = r.status === 'running' && (r.stage === 'badge' || badgeSt === 'running' || badgeSt === 'pending');
   const outputs = r.outputs || [];
   const codedCodes = [...new Set(outputs.filter((o) => o.codedUrl && !o.codedStale).flatMap((o) => (o.codes?.length ? o.codes : o.code ? [o.code] : [])))];
-  const codedStale = outputs.some((o) => (o.codes?.length || o.code) && o.codedStale);
+  const codedLogosCount = outputs.filter((o) => o.codedUrl && !o.codedStale && o.codedHasLogo).length;
+  const codedStale = outputs.some((o) => (o.codes?.length || o.code || o.codedWantedLogo) && o.codedStale);
   const rendered = outputs.some((o) => o.status === 'done');
   let note = null;
-  if (printing) note = ['busy', '⏳ Đang in mã lên ảnh kết quả… (xem bước "In mã lên ảnh" trên thẻ lần chạy)'];
-  else if (r.status === 'failed' && r.stage === 'badge') note = ['warn', `In mã lên ảnh lỗi: ${r.error || ''}`];
-  else if (codedStale) note = ['warn', r.status === 'running' ? '⚠ Ảnh kết quả chưa có mã mới — sẽ in khi render xong.' : '⚠ Ảnh kết quả chưa có mã / font mới (sẽ in lại khi lần chạy tiếp tục).'];
+  if (printing) note = ['busy', '⏳ Đang in mã / logo lên ảnh kết quả… (xem bước "In mã lên ảnh" trên thẻ lần chạy)'];
+  else if (r.status === 'failed' && r.stage === 'badge') note = ['warn', `In mã / logo lên ảnh lỗi: ${r.error || ''}`];
+  else if (codedStale) note = ['warn', r.status === 'running' ? '⚠ Ảnh kết quả chưa cập nhật mã / logo mới — sẽ in khi render xong.' : '⚠ Ảnh kết quả chưa cập nhật mã / logo / font mới (bấm Lưu hoặc tiếp tục lần chạy để in lại).'];
+  else if (codedCodes.length && codedLogosCount) note = ['ok', `✓ Đã in mã (${codedCodes.join(', ')}) + logo thương hiệu che Gemini lên ${codedLogosCount} ảnh — dùng sẵn cho ZIP & TikTok Slide.`];
   else if (codedCodes.length) note = ['ok', `✓ Đã in mã lên ảnh: ${codedCodes.join(', ')} — tải "ảnh có mã" ở Ảnh kết quả hoặc gói ZIP TikTok.`];
-  else if (rendered) note = ['', 'Ảnh kết quả hiện chưa in mã nào — đặt mã rồi bấm Lưu & in mã lên ảnh. Ảnh gốc vẫn giữ nguyên.'];
-  else note = ['', 'Chưa có ảnh kết quả (đang render). Vẫn đặt mã / tải Excel được; mã sẽ in lên ảnh khi render xong.'];
+  else if (codedLogosCount) note = ['ok', `✓ Đã gắn logo thương hiệu che logo Gemini trên ${codedLogosCount} ảnh — tải hoặc đăng TikTok Slide sẽ tự dùng ảnh đã che logo.`];
+  else if (rendered) note = ['', 'Ảnh kết quả hiện chưa in mã hoặc logo nào — đặt mã / bật logo thương hiệu rồi bấm Lưu & in lên ảnh. Ảnh gốc vẫn giữ nguyên.'];
+  else note = ['', 'Chưa có ảnh kết quả (đang render). Vẫn đặt mã / bật logo / tải Excel được; hệ thống sẽ tự in khi render xong.'];
 
   return (
     <div className="lightbox" onClick={onClose}>
@@ -1443,39 +1612,171 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
           <div>
             <h2>🏷️ Mã & sản phẩm — {outfitGroups.length} Bộ ({rows ? rows.length : r.productItemCount || 0} sản phẩm)</h2>
             <small className="muted">
-              Khi 1 ảnh mặc 2–4 món (VD Áo + Quần/Váy), hệ thống tự chia vị trí Trái trên (Áo/Bộ) · Phải trên (Quần/Váy) · Tầng 2 (Khoác/Túi) và in đủ các mã lên cùng 1 ảnh 2K. Excel 6 cột (Mã · Giá · Mô tả · Ảnh · Hoa hồng Shopee · Link Shopee Aff) xuất đủ từng món.
+              Khi 1 ảnh mặc 2–4 món (VD Áo + Quần/Váy), hệ thống tự chia vị trí Trái trên (Áo/Bộ) · Phải trên (Quần/Váy) · Tầng 2 (Khoác/Túi) và in đủ các mã lên cùng 1 ảnh 2K. Excel 6 cột (Mã · Giá · Tên sản phẩm · Ảnh · Hoa hồng Shopee · Link Shopee Aff) xuất đủ từng món.
               {frame && ` Ảnh ${frame.width}×${frame.height}${frame.probed ? '' : ' (ước lượng)'}.`}
             </small>
           </div>
           <button className="lightbox-close" onClick={onClose} title="Đóng (Esc)">×</button>
         </div>
 
-        {/* Thanh chọn Font chữ & Phong cách khung mã */}
-        <div className="badge-style-bar row between" style={{ flexWrap: 'wrap', gap: 8 }}>
+        {!rows ? (
+          <p className="muted">{error ? '' : 'Đang tải…'}</p>
+        ) : (
+          <>
+            {/* Thanh chọn Font chữ ký / Khung hoa lá / Tông màu */}
+            <div className="badge-style-bar stack" style={{ gap: 8 }}>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-            <b className="small">Font & kiểu khung mã:</b>
-            {Object.entries(BADGE_STYLES).map(([id, s]) => (
+            <b className="small">Font chữ:</b>
+            {Object.entries(BADGE_FONTS).map(([id, s]) => (
               <button
                 key={id}
                 type="button"
                 className={'small-btn' + (badgeStyle === id ? ' on primary-outline' : '')}
-                style={{ fontFamily: s.font }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                title={s.hint}
                 onClick={() => { setBadgeStyle(id); setDirty(true); }}
               >
-                {s.label}
+                <span style={{ fontFamily: s.font, fontSize: s.script ? 17 : 12, fontWeight: s.weight || 700, lineHeight: 1.1 }}>
+                  {s.script ? 'Aodai_01' : 'AODAI_01'}
+                </span>
+                <span style={{ opacity: 0.78 }}>{s.label}</span>
               </button>
             ))}
           </div>
-          <label className="check small" title="Khi 1 ảnh có từ 2 sản phẩm trở lên, tự thêm nhãn món ở trước mã để khách dễ phân biệt (VD: ÁO · AO_01)">
-            <input type="checkbox" checked={showSlotPrefix} onChange={(e) => { setShowSlotPrefix(e.target.checked); setDirty(true); }} />
-            Hiện tên món khi ảnh có ≥ 2 mã (VD: <code>ÁO · AO_01</code>)
-          </label>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <b className="small">Kiểu khung:</b>
+            {Object.entries(BADGE_FRAMES).map(([id, f]) => (
+              <button
+                key={id}
+                type="button"
+                className={'small-btn' + (badgeFrame === id ? ' on primary-outline' : '')}
+                title={f.hint}
+                onClick={() => { setBadgeFrame(id); setDirty(true); }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <div className="row between" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <b className="small">Màu sắc:</b>
+              {Object.entries(BADGE_TONES).map(([id, t]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={'small-btn' + (badgeTone === id ? ' on primary-outline' : '')}
+                  onClick={() => { setBadgeTone(id); setDirty(true); }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+              {fontConfigOf(badgeStyle).script && (
+                <label className="check small" title="Hiển thị chữ mềm kiểu chữ ký (VD: Aodai_01 thay vì AODAI_01) — Excel vẫn xuất chữ in hoa">
+                  <input type="checkbox" checked={softCase} onChange={(e) => { setSoftCase(e.target.checked); setDirty(true); }} />
+                  Chữ mềm chữ ký (<code>Aodai_01</code>)
+                </label>
+              )}
+              <label className="check small" title="Khi 1 ảnh có từ 2 sản phẩm trở lên, tự thêm nhãn món ở trước mã để khách dễ phân biệt (VD: ÁO · AO_01)">
+                <input type="checkbox" checked={showSlotPrefix} onChange={(e) => { setShowSlotPrefix(e.target.checked); setDirty(true); }} />
+                Hiện tên món khi ảnh có ≥ 2 mã
+              </label>
+            </div>
+          </div>
         </div>
 
-        {!rows ? (
-          <p className="muted">{error ? '' : 'Đang tải…'}</p>
-        ) : (
-          <table className="table products-table">
+        {/* Thanh chèn Logo thương hiệu góc phải dưới để che logo Gemini trên toàn bộ slide */}
+        <div className="brand-logo-bar stack" style={{ gap: 8 }}>
+          <div className="row between" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <label className="check" title="Tự động xoá ngôi sao Gemini ở góc phải dưới và dán logo thương hiệu của bạn lên toàn bộ ảnh kết quả & slide TikTok">
+              <input type="checkbox" checked={!!brandLogo?.enabled} onChange={(e) => handleToggleLogo(e.target.checked)} />
+              <b>🖼️ Chèn logo thương hiệu góc phải dưới (che logo Gemini)</b>
+            </label>
+            {brandLogo?.enabled && (
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={'small-btn' + (brandLogo.type !== 'text' ? ' on primary-outline' : '')}
+                  onClick={() => patchLogo({ type: 'image', assetId: brandLogo.assetId || logoAssets[0]?.id || null })}
+                >
+                  🖼️ Ảnh logo
+                </button>
+                <button
+                  type="button"
+                  className={'small-btn' + (brandLogo.type === 'text' ? ' on primary-outline' : '')}
+                  onClick={() => patchLogo({ type: 'text' })}
+                >
+                  ✍️ Chữ thương hiệu
+                </button>
+                <a onClick={() => patchLogo({ x: DEFAULT_BRAND_LOGO_POS.x, y: DEFAULT_BRAND_LOGO_POS.y, scale: 1 })} title="Đặt lại đúng vị trí che ngôi sao Gemini góc phải dưới">
+                  ↺ Góc phải dưới
+                </a>
+              </div>
+            )}
+          </div>
+
+          {brandLogo?.enabled && (
+            <>
+              {brandLogo.type !== 'text' ? (
+                <div className="brand-logo-thumb-list">
+                  {logoAssets.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={'brand-logo-thumb' + (brandLogo.assetId === a.id ? ' on' : '')}
+                      onClick={() => patchLogo({ assetId: a.id })}
+                      title={a.name}
+                    >
+                      <img src={a.url} alt="" />
+                      <span className="ellipsis" style={{ maxWidth: 110 }}>{a.name}</span>
+                    </button>
+                  ))}
+                  <label className="small-btn" style={{ cursor: uploadingLogo ? 'wait' : 'pointer' }} title="Tải ảnh PNG nền trong suốt hoặc JPG logo shop (lưu vào thư viện Logo)">
+                    {uploadingLogo ? '⏳ Đang tải logo…' : '+ Tải ảnh logo'}
+                    <input type="file" accept="image/*" hidden disabled={uploadingLogo} onChange={handleUploadLogo} />
+                  </label>
+                  {logoAssets.length === 0 && !uploadingLogo && (
+                    <small className="muted">Chưa có logo nào — bấm <b>+ Tải ảnh logo</b> (nên dùng PNG nền trong suốt) hoặc chọn <b>Chữ thương hiệu</b>.</small>
+                  )}
+                </div>
+              ) : (
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    style={{ width: 260, padding: '5px 8px', fontSize: 12 }}
+                    placeholder="@ten_shop hoặc Tên Thương Hiệu"
+                    maxLength={80}
+                    value={brandLogo.text || ''}
+                    onChange={(e) => patchLogo({ text: e.target.value })}
+                  />
+                  <small className="muted">Gõ tên shop — tự vẽ khung gọn đẹp che ngôi sao Gemini ở góc phải dưới.</small>
+                </div>
+              )}
+
+              <div className="row brand-logo-sliders" style={{ gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+                <label title="Tăng giảm kích thước logo trên ảnh 2K">
+                  <span>Cỡ logo: ×{Number(brandLogo.scale ?? 1).toFixed(2)}</span>
+                  <input type="range" min="0.4" max="2.5" step="0.05" value={brandLogo.scale ?? 1} onChange={(e) => patchLogo({ scale: Number(e.target.value) })} />
+                </label>
+                <label title="Độ rõ nét của logo (100% = che kín hoàn toàn)">
+                  <span>Độ đậm: {Math.round((brandLogo.opacity ?? 1) * 100)}%</span>
+                  <input type="range" min="0.3" max="1" step="0.05" value={brandLogo.opacity ?? 1} onChange={(e) => patchLogo({ opacity: Number(e.target.value) })} />
+                </label>
+                <label className="check small" title="Xoá mờ ngôi sao Gemini trắng bên dưới trước khi dán logo PNG trong suốt để không bị hở viền sao">
+                  <input type="checkbox" checked={brandLogo.coverGemini !== false} onChange={(e) => patchLogo({ coverGemini: e.target.checked })} />
+                  Xoá mờ sao Gemini bên dưới
+                </label>
+                <label className="check small" title="Ghi nhớ logo và vị trí này để các lần chạy mới trong Ảnh model mặc đồ tự áp dụng sẵn">
+                  <input type="checkbox" checked={saveLogoDefault} onChange={(e) => { setSaveLogoDefault(e.target.checked); setDirty(true); }} />
+                  Nhớ làm mặc định cho các lần chạy sau
+                </label>
+              </div>
+              {logoValidationErr && <small className="warn-text">⚠ {logoValidationErr}</small>}
+            </>
+          )}
+        </div>
+
+        <table className="table products-table">
             <thead>
               <tr>
                 <th className="clip-col">Sản phẩm</th>
@@ -1535,12 +1836,8 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
                           <input type="number" min="0" step="1000" value={row.price ?? ''} onChange={(e) => update(row.key, { price: e.target.value === '' ? null : Number(e.target.value) })} />
                         </label>
                         <label className="full">
-                          <span>Tên sản phẩm</span>
+                          <span>Tên sản phẩm (xuất ra cột 3 Excel)</span>
                           <input value={row.name || ''} onChange={(e) => update(row.key, { name: e.target.value })} />
-                        </label>
-                        <label className="full">
-                          <span>Mô tả (≤ 600 ký tự) · {(row.description || '').length}/600</span>
-                          <textarea rows={2} maxLength={600} value={row.description || ''} onChange={(e) => update(row.key, { description: e.target.value })} />
                         </label>
                         <label className="full">
                           <span>
@@ -1582,9 +1879,12 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
                               frame={frame}
                               badges={previewBadges}
                               activeKey={activeRow.key}
-                              styleId={badgeStyle}
+                              badgePrefs={badgePrefs}
+                              fontTick={fontTick}
+                              brandLogo={previewBrandLogo}
                               onSelectKey={(k) => setActiveKey(k)}
                               onChange={(k, p) => updateBadge(k, p)}
+                              onBrandLogoChange={(pos) => patchLogo(pos)}
                             />
                           )}
                           <div className="badge-tools small">
@@ -1612,6 +1912,7 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
               })}
             </tbody>
           </table>
+          </>
         )}
 
         {note && <div className={'merge-note ' + note[0]}>{note[1]}</div>}
@@ -1619,13 +1920,19 @@ function ProductCodeSheet({ run: r, refresh, onClose }) {
         {error && <div className="err">{error}</div>}
 
         <div className="row">
-          <button className="primary" disabled={busy || !rows || invalid > 0 || !frame} onClick={save} title="Lưu mã / thông tin và in đủ các khung mã lên từng ảnh kết quả">
-            💾 Lưu & in mã lên ảnh{withCode ? ` (${withCode} mã)` : ''}
+          <button
+            className="primary"
+            disabled={busy || !rows || invalid > 0 || !frame || !!logoValidationErr}
+            onClick={save}
+            title="Lưu mã / thông tin / logo thương hiệu và in lên từng ảnh kết quả"
+          >
+            💾 Lưu & in lên ảnh{withCode && brandLogo?.enabled ? ` (${withCode} mã + logo)` : withCode ? ` (${withCode} mã)` : brandLogo?.enabled ? ' (logo)' : ''}
           </button>
           <button disabled={busy || !rows} onClick={download} title="Tải file Excel 6 cột (kèm Link Shopee Aff)">📊 Tải Excel</button>
           <button disabled={!rows} onClick={copyCodes}>{copied ? '✓ Đã sao chép' : '📋 Sao chép mã'}</button>
           {dirty && <small className="muted">Có thay đổi chưa lưu</small>}
           {invalid > 0 && <small className="err">Sửa {invalid} mã không hợp lệ / trùng trước khi lưu</small>}
+          {!invalid && logoValidationErr && <small className="err">{logoValidationErr}</small>}
           <span className="grow" />
           <button onClick={onClose}>Đóng</button>
         </div>
@@ -1654,6 +1961,11 @@ function RunCard({ run: r, state, refresh, go }) {
   const pausedBeforeMotion = r.status === 'paused' && r.stageList.some((s) => s.id === 'motion' && s.status !== 'done');
   const act = (fn) => run(async () => { await fn(); await refresh(); });
   const isSuno = r.workflow === 'nhac-suno';
+  const failedImageJobs = jobs.filter((j) => j.type === 'image' && j.status === 'failed');
+  const hasLimitErr = failedImageJobs.some((j) => /usage limit|quota|exceeded|limit/i.test(j.error || ''))
+    || /usage limit|quota|exceeded|limit/i.test(r.error || '');
+  const curImgModel = state.settings?.flowImageModel || 'Nano Banana 3';
+  const altImgModel = /nano\s*banana\s*2\.1\b/i.test(curImgModel) ? 'Nano Banana 3' : 'Nano Banana 2.1';
 
   return (
     <div className={'card stack run' + (r.status === 'failed' ? ' failed' : '')}>
@@ -1815,8 +2127,8 @@ function RunCard({ run: r, state, refresh, go }) {
 
       {r.clipRows.length > 0 && <ClipTable run={r} jobs={jobs} refresh={refresh} />}
       {r.scenes?.length > 0 && <SceneTable run={r} jobs={jobs} refresh={refresh} />}
-      {r.outputs?.length > 0 && <OutputGallery run={r} jobs={jobs} state={state} refresh={refresh} />}
-      {showProducts && <ProductCodeSheet run={r} refresh={refresh} onClose={() => setShowProducts(false)} />}
+      {r.outputs?.length > 0 && <OutputGallery run={r} jobs={jobs} state={state} refresh={refresh} onOpenProducts={() => setShowProducts(true)} />}
+      {showProducts && <ProductCodeSheet run={r} state={state} refresh={refresh} onClose={() => setShowProducts(false)} />}
 
       <div className="row" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         {r.status === 'paused' && (
@@ -1825,6 +2137,20 @@ function RunCard({ run: r, state, refresh, go }) {
           </button>
         )}
         {r.status === 'failed' && <button className="primary" disabled={busy} onClick={() => act(() => api.resumeRun(r.id))}>▶ Tiếp tục</button>}
+        {r.status === 'failed' && failedImageJobs.length > 0 && state.settings?.engine !== 'mock' && (
+          <button
+            type="button"
+            className={hasLimitErr ? 'primary-outline' : ''}
+            disabled={busy}
+            title={`Chuyển nhanh sang ${altImgModel} và chạy lại các thẻ ảnh bị lỗi`}
+            onClick={() => act(async () => {
+              await api.saveSettings({ flowImageModel: altImgModel });
+              await api.resumeRun(r.id);
+            })}
+          >
+            ⚡ Đổi sang {altImgModel} &amp; Tiếp tục
+          </button>
+        )}
         {r.status === 'cancelled' && <button disabled={busy} onClick={() => act(() => api.resumeRun(r.id))}>▶ Chạy tiếp</button>}
         {r.status !== 'done' && (
           <button
@@ -1845,8 +2171,8 @@ function RunCard({ run: r, state, refresh, go }) {
         {r.merge?.status === 'done' && <button className="primary" onClick={() => go('publish', [r.merge.id])}>🚀 Đăng video →</button>}
         {r.merge?.status === 'done' && <button onClick={() => go('merge')}>Xem ở Ghép video</button>}
         {canProducts && (
-          <button onClick={() => setShowProducts(true)} title="Đặt mã sản phẩm in lên từng ảnh kết quả và xuất Excel (tên, giá, link Shopee có sẵn) cho DiamondShop">
-            🏷️ Mã & sản phẩm{r.productCount ? ` (${r.productCount})` : ''}{(r.outputs || []).some((o) => (o.codes?.length || o.code) && o.codedStale) ? ' ⚠' : ''}
+          <button onClick={() => setShowProducts(true)} title="Đặt mã sản phẩm, chèn logo thương hiệu che Gemini lên từng ảnh kết quả và xuất Excel cho DiamondShop">
+            🏷️ Mã & sản phẩm{r.productCount ? ` (${r.productCount})` : ''}{r.brandLogoEnabled ? ' · logo' : ''}{(r.outputs || []).some((o) => (o.codes?.length || o.code || o.codedWantedLogo) && o.codedStale) ? ' ⚠' : ''}
           </button>
         )}
         <button className="link" onClick={() => setShowJobs(!showJobs)}>{showJobs ? 'Ẩn' : 'Xem'} {jobs.length} video của lần chạy</button>

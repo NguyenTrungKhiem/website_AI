@@ -25,6 +25,8 @@ const DEFAULT_SETTINGS = {
   // Tải video về: '1080p' = mục "1080p Upscaled" của Flow (chờ lâu hơn, Flow tính thêm credit — menu ghi "· 5 credits") | '720p' = bản gốc
   flowVideoDownload: '1080p',
   flowVideoModel: 'Omni 1.1 Flash', // 'Omni 1.2 Flash' | 'Omni 1.1 Flash' | 'Veo 3.1 - Fast' | 'Veo 3.1 - Quality' | 'Veo 3.1 - Lite'
+  flowImageModel: 'Nano Banana 3', // 'Nano Banana 3' | 'Nano Banana 2.1' | 'Nano Banana 3 Pro' | 'Nano Banana 2' | 'Nano Banana Pro' | 'Nano Banana'
+  flowImageQuality: '2K', // '2K' | '1K' — chỉ áp dụng khi chọn Nano Banana 3 (Nano Banana 2.1 không có tuỳ chọn này trên bảng Flow)
   flowDuration: '10s',
   flowVideoAudio: 'flow', // công tắc "Trả về video không có âm thanh" của Flow: 'flow' = để nguyên | 'mute' = bật (video câm) | 'sound' = tắt (có âm thanh) // '10s' | '8s' | '6s' | '4s'
   flowProjectUrl: '', // dự án Flow dùng chung, tự tạo lần đầu
@@ -63,7 +65,10 @@ const DEFAULT_SETTINGS = {
 };
 
 // codes: sổ mã sản phẩm (VAY_01, AO_02…) đã cấp cho ảnh mặt trước hoặc nhập từ file .txt (xem productCodes.js)
-const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], jobs: [], audios: [], merges: [], posts: [], runs: [], codes: [] };
+// shopeeHistory: lịch sử itemId Shopee đã gom / dùng / bỏ qua (chống trùng tuyệt đối giữa các lần chạy /shop)
+// shopBatches: các lô sản phẩm vừa gom từ Shop Shopee đang chờ người dùng làm sạch ảnh
+// bgRotation: con trỏ xoay vòng bối cảnh tăng dần cho từng tab ({ [workflowId]: { cursor, lastPickedIds, updatedAt } })
+const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], jobs: [], audios: [], merges: [], posts: [], runs: [], codes: [], shopeeHistory: [], shopBatches: [], bgRotation: {} };
 
 // Cài đặt của Gemini API cũ (đã bỏ) -> xoá khỏi db.json cũ
 const REMOVED_SETTINGS = ['resolution', 'task', 'imageModel', 'concurrency'];

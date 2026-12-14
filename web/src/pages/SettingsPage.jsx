@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { useAction, AssetPicker } from '../components.jsx';
+import { useAction, AssetPicker, FLOW_IMAGE_MODEL_OPTIONS, supportsFlowImageQuality } from '../components.jsx';
 
 // Ô nhập gắn với 1 đường dẫn trong settings, vd. "youtube.clientId"
 function Field({ s, set, path, label, type = 'text', hint, options }) {
@@ -81,20 +81,20 @@ function ShopeeAffiliatePanel({ s, set }) {
           onChange={(e) => set((prev) => ({ ...prev, shopeeAffiliateCookie: e.target.value }))}
         />
         <small className="muted">
-          Cách lấy: mở <b>affiliate.shopee.vn</b> trong Chrome đã đăng nhập → F12 → tab <b>Network</b> → tải lại trang → bấm 1 request tới affiliate.shopee.vn
-          (vd. <code>config/website</code>) → <b>Request Headers</b> → chép toàn bộ giá trị dòng <b>Cookie</b> dán vào đây. API hoa hồng cần chữ ký chống bot do
-          chính trang Shopee ký cho từng request (không nhập tay được, gọi thẳng từ server bị từ chối, Chrome ẩn hoàn toàn bị Shopee chặn — đều đã thử), nên web
-          tự chạy <b>một Chrome riêng, thu nhỏ dưới thanh taskbar</b> (hồ sơ <code>data/shopee-chrome</code>, không đụng Chrome của Flow), nạp cookie này
-          để đăng nhập và gọi API trong đó. Không tab nào hiện ra, bạn không phải đăng nhập gì; cửa sổ đó cứ để thu nhỏ, lỡ đóng thì web tự mở lại. Cookie là
-          phiên đăng nhập của bạn (toàn quyền tài khoản affiliate): chỉ lưu trong <code>data/db.json</code> máy này, chỉ gửi tới shopee.vn. Hết hạn thì dán lại.
+          <b>Cách khuyên dùng (ổn định nhất, tránh lỗi 90309999):</b> Bấm nút <b>🪟 Mở Chrome Shopee</b> bên dưới — một cửa sổ Chrome riêng
+          (hồ sơ <code>data/shopee-chrome</code>, cổng <code>9335</code>) sẽ hiện lên màn hình chính. Bạn tự đăng nhập <b>affiliate.shopee.vn</b> 1 lần
+          ngay trong cửa sổ đó (trình duyệt tự nhớ phiên và chạy chung cho cả đọc hoa hồng lẫn lệnh <code>/shop</code>), sau đó thu nhỏ xuống taskbar.
+          <br />
+          <b>Tuỳ chọn:</b> Hoặc dán chuỗi header <code>Cookie</code> (F12 → Network → Request Headers trên <code>affiliate.shopee.vn</code>) vào ô này rồi
+          bấm Thử kết nối. Dữ liệu chỉ lưu cục bộ trong <code>data/db.json</code> máy này, chỉ gửi tới shopee.vn.
         </small>
       </label>
       <div className="row" style={{ flexWrap: 'wrap' }}>
-        <button type="button" disabled={testing || opening || !value.trim()} onClick={test} title="Nạp cookie đang gõ vào Chrome riêng (thu nhỏ) và gọi thử hoa hồng 1 sản phẩm mẫu (chưa cần Lưu; lần đầu mở Chrome mất vài giây)">
-          {testing ? '⏳ Đang gọi Shopee qua Chrome riêng…' : '🔄 Thử cookie'}
-        </button>
-        <button type="button" disabled={testing || opening} onClick={showBrowser} title="Mở cửa sổ Chrome riêng của Shopee hiện lên màn hình để tự kiểm tra đăng nhập hoặc xác minh nếu Shopee hỏi">
+        <button type="button" className="primary" disabled={testing || opening} onClick={showBrowser} title="Mở cửa sổ Chrome riêng của Shopee (cổng 9335) hiện lên màn hình chính để bạn tự đăng nhập hoặc xác minh trực tiếp">
           {opening ? '⏳ Đang mở Chrome Shopee…' : '🪟 Mở Chrome Shopee'}
+        </button>
+        <button type="button" disabled={testing || opening} onClick={test} title="Kiểm tra kết nối Shopee Affiliate (dùng cookie đang gõ nếu có, hoặc dùng trực tiếp phiên đã đăng nhập trong cửa sổ Chrome Shopee)">
+          {testing ? '⏳ Đang gọi Shopee qua Chrome riêng…' : '🔄 Thử kết nối / cookie'}
         </button>
         {result && <span className={result.ok ? 'ok small' : 'err small'}>{result.ok ? '✓ ' : '✗ '}{result.message}</span>}
       </div>
@@ -190,6 +190,30 @@ export default function SettingsPage({ state, refresh }) {
         <p className="muted small">Tạo video/ảnh bằng credit Flow, chạy lần lượt từng video trong 1 cửa sổ Chrome riêng.</p>
         <FlowPanel />
         <div className="grid3">
+          <Field
+            {...f}
+            path="flowImageModel"
+            label="Mô hình ảnh trên Flow"
+            options={FLOW_IMAGE_MODEL_OPTIONS}
+            hint="Áp dụng cho toàn bộ chỗ tạo ảnh (Ảnh model mặc đồ, làm sạch sản phẩm, tạo mặt sau, tách đồ bộ, bối cảnh, Fashion V2V…). Mặc định: Nano Banana 3."
+          />
+          {supportsFlowImageQuality(s.flowImageModel || 'Nano Banana 3') ? (
+            <Field
+              {...f}
+              path="flowImageQuality"
+              label="Chất lượng tạo ảnh (Nano Banana 3)"
+              options={['2K', '1K']}
+              hint="Chọn 1K hoặc 2K trên bảng Flow khi tạo bằng Nano Banana 3. Khi tải ảnh về máy luôn ưu tiên bản 2K."
+            />
+          ) : (
+            <label>
+              Chất lượng tạo ảnh
+              <input type="text" value="Mặc định theo Flow (tải về bản 2K)" disabled />
+              <small className="muted">
+                {s.flowImageModel} không có tuỳ chọn 1K/2K trên bảng cài đặt Flow — hệ thống bỏ qua bước chọn 1K/2K và vẫn tải ảnh bản 2K.
+              </small>
+            </label>
+          )}
           <Field
             {...f}
             path="flowVideoModel"

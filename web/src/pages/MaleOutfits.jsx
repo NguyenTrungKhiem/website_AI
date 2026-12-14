@@ -167,7 +167,7 @@ function LookPreview({ index, look, slots, given, auto, modelId, wfId, bag, moti
             className={current && !stale ? '' : 'primary'}
             disabled={busy || pending || !modelOk}
             onClick={create}
-            title={modelOk ? 'AI tự ghép prompt từ ảnh KOL/KOC + các món đã nhập + phong cách, rồi tạo 1 ảnh toàn thân đủ bộ bằng Flow (Nano Banana, 0 credit)' : 'Chọn ảnh KOL/KOC ở trên trước'}
+            title={modelOk ? 'AI tự ghép prompt từ ảnh KOL/KOC + các món đã nhập + phong cách, rồi tạo 1 ảnh toàn thân đủ bộ bằng Flow (Nano Banana 3, 0 credit)' : 'Chọn ảnh KOL/KOC ở trên trước'}
           >
             {pending ? `⏳ ${progress}` : current && !stale ? '🔄 Tạo bản khác (0 credit)' : current ? '🔄 Tạo lại ảnh outfit (0 credit)' : '✨ Tạo ảnh outfit (0 credit)'}
           </button>

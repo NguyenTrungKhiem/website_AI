@@ -21,10 +21,26 @@ import { writeExercisePrompt, GYM_BASE_PROMPT, GYM_REWRITE_PROMPT } from './work
 import { lookPreviewSpec } from './workflows/video-thoi-trang-khong-voice-nam.js';
 import { createSplitJobs, onSplitJobSettled } from './setSplit.js';
 import { createRun, resumeRun, cancelRun, deleteRun, advanceAll, viewRun, replaceClipVideos, touchJob, importFlowVideoToRun, resyncRun, resyncRunAudio } from './workflows/runner.js';
-import { buildProductRows, saveRunProducts, buildWorkbook, exportFilename, frameSizeOf, suggestProductCode, runHasProducts, productInputsOf, productMetaOf, badgePrefsOf, codedImagesOf } from './productExport.js';
+import { buildProductRows, saveRunProducts, buildWorkbook, exportFilename, frameSizeOf, suggestProductCode, runHasProducts, productInputsOf, productMetaOf, badgePrefsOf, defaultBrandLogoPrefs, codedImagesOf } from './productExport.js';
 import { createZipBuffer } from './zipPack.js';
 import { fetchShopeeOffer, testAffiliateCookie, affiliateStatus, showAffiliateBrowser, closeAffiliateBrowser } from './shopeeAffiliate.js';
 import { describeRates } from './shopeeOffer.js';
+import { getLookbookAutoSetup, pickNextBackgrounds, resetBackgroundCursor, syncDiskKols } from './lookbookAutoSetup.js';
+import {
+  buildShopBestSellersUrl,
+  buildManualRefillFallback,
+  setPendingShopContext,
+  clearPendingShopContext,
+  getShopPickerContext,
+  createShopBatch,
+  createShopBatchFromItems,
+  createShopBatchFromLinks,
+  updateShopBatchItem,
+  updateShopBatchItemImages,
+  replaceShopBatchItem,
+  listShopeeHistory,
+  removeShopeeHistoryItem,
+} from './shopeeShopCrawler.js';
 import { closeGeminiBrowser, geminiWebStatus, showGeminiWindow, DEFAULT_GEMINI_WEB_URL } from './geminiWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
@@ -97,6 +113,7 @@ const viewJob = (j) => ({
 });
 
 app.get('/api/state', (req, res) => {
+  syncDiskKols();
   res.json({
     settings: db.settings,
     defaults: {
@@ -123,6 +140,9 @@ app.get('/api/state', (req, res) => {
     runs: db.runs.map(viewRun),
     workflows: listWorkflows(),
     posts: db.posts,
+    shopBatches: db.shopBatches || [],
+    bgRotation: db.bgRotation || {},
+    shopeeHistoryCount: (db.shopeeHistory || []).length,
   });
 });
 
@@ -254,7 +274,9 @@ app.post('/api/workflows/video-thoi-trang-khong-voice-nam/look-from-flow', wrap(
   const spec = lookPreviewSpec({ model: req.body?.model, look: req.body?.look, motion: req.body?.motion });
   const id = newId();
   const dest = path.join(DIRS.assets, `${id}.png`);
-  const result = await flow.downloadLatestFromFlow(dest, 'image', () => {}, { imageQuality: spec.meta.imageQuality || null });
+  const result = await flow.downloadLatestFromFlow(dest, 'image', () => {}, {
+    imageQuality: flow.resolveDownloadImageQuality({ jobQuality: spec.meta.imageQuality || null }),
+  });
   const n = db.assets.filter((x) => x.lookSig === spec.meta.lookPreview).length + 1;
   const asset = {
     id,
@@ -588,7 +610,9 @@ app.post('/api/assets/:id/clean-from-flow', wrap(async (req, res) => {
   const id = newId();
   const dest = path.join(DIRS.assets, `${id}.png`);
   let flowSrc = null;
-  const result = await flow.downloadLatestFromFlow(dest, 'image', (src) => { flowSrc = src; });
+  const result = await flow.downloadLatestFromFlow(dest, 'image', (src) => { flowSrc = src; }, {
+    imageQuality: flow.resolveDownloadImageQuality(),
+  });
   const base = (a.name || 'ảnh').replace(/ \((Flow|Mặt sau Flow)\)( #\d+)?$/, '');
   const n = db.assets.filter((x) => x.fromAssetId === a.id).length + 1;
   const asset = {
@@ -667,7 +691,9 @@ app.post('/api/assets/:id/back-from-flow', wrap(async (req, res) => {
   const id = newId();
   const dest = path.join(DIRS.assets, `${id}.png`);
   let flowSrc = null;
-  const result = await flow.downloadLatestFromFlow(dest, 'image', (src) => { flowSrc = src; });
+  const result = await flow.downloadLatestFromFlow(dest, 'image', (src) => { flowSrc = src; }, {
+    imageQuality: flow.resolveDownloadImageQuality(),
+  });
   const base = a.name.replace(/ \((Flow|Mặt sau Flow)\)( #\d+)?$/, '');
   const n = db.assets.filter((x) => x.fromAssetId === a.id).length + 1;
   const asset = {
@@ -862,7 +888,10 @@ app.delete('/api/assets/:id', (req, res) => {
 });
 
 // ---------- Dữ liệu & Ảnh sản phẩm từ link sàn TMĐT (Shopee, Lazada, TikTok Shop) ----------
-app.post('/api/product/fetch', wrap(async (req, res) => res.json(await productScraper.fetchProduct(req.body?.url || ''))));
+app.post('/api/product/fetch', wrap(async (req, res) => {
+  const opts = req.body?.offer === false ? { offer: false } : {};
+  res.json(await productScraper.fetchProduct(req.body?.url || '', opts));
+}));
 // product = kết quả bóc tách (found) của sản phẩm chứa các ảnh -> lưu vào asset.product (tên, giá, mô tả, link, shopId/itemId)
 app.post('/api/product/import', wrap(async (req, res) => {
   const { kind = 'product', images = [], staging = false, product = null } = req.body || {};
@@ -889,10 +918,10 @@ app.post('/api/shopee/affiliate/show', wrap(async (req, res) => {
   res.json(await showAffiliateBrowser());
 }));
 
-// Cầu nối HTTP cục bộ dùng chung 1 phiên Chrome thu nhỏ affiliate.shopee.vn cho cả web-video và các src khác trên máy (chỉ cho localhost/127.0.0.1 CORS)
-const localCors = (req, res, next) => {
+// Cầu nối HTTP cục bộ (localhost/127.0.0.1 và tiện ích chrome-extension)
+const makeCors = (originRe) => (req, res, next) => {
   const origin = String(req.headers.origin || '');
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+  if (originRe.test(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -901,6 +930,8 @@ const localCors = (req, res, next) => {
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 };
+const localCors = makeCors(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i);
+const extCors = makeCors(/^(https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?|chrome-extension:\/\/[a-z0-9_-]+)$/i);
 
 app.options('/api/shopee/affiliate/status', localCors);
 app.get('/api/shopee/affiliate/status', localCors, (req, res) => {
@@ -961,6 +992,104 @@ app.post('/api/assets/:id/commission', wrap(async (req, res) => {
 app.get('/api/products/suggest-code', wrap(async (req, res) => {
   const taken = new Set(String(req.query.taken || '').split(',').map((s) => normalizeCode(s)).filter(Boolean));
   res.json({ code: suggestProductCode(String(req.query.title || ''), { taken }) });
+}));
+
+// ---------- Tự động chọn KOL (kol-nu / kol-nam) + Xoay vòng bối cảnh + Gom sản phẩm Shop Shopee ----------
+app.get('/api/lookbook/auto-setup', wrap(async (req, res) => {
+  const workflowId = String(req.query.workflowId || 'anh-model');
+  const count = Number(req.query.count || 5) || 5;
+  res.json(getLookbookAutoSetup(workflowId, count));
+}));
+app.post('/api/lookbook/backgrounds/next', wrap(async (req, res) => {
+  const { workflowId = 'anh-model', count = 5, commit = false } = req.body || {};
+  res.json(pickNextBackgrounds(String(workflowId), Number(count) || 5, { commit: !!commit }));
+}));
+app.post('/api/lookbook/backgrounds/reset', wrap(async (req, res) => {
+  const { workflowId = 'anh-model', cursor = 0 } = req.body || {};
+  res.json(resetBackgroundCursor(String(workflowId), Number(cursor) || 0));
+}));
+app.post('/api/shop-batch/prepare', wrap(async (req, res) => {
+  const { targetBatchId = null, replaceItemIds = null } = req.body || {};
+  const targetBatch = targetBatchId ? (db.shopBatches || []).find((b) => b.id === targetBatchId) : null;
+  const prep = buildShopBestSellersUrl({
+    ...(req.body || {}),
+    shopUrl: req.body?.shopUrl || targetBatch?.shopUrl || '',
+    keyword: req.body?.keyword ?? targetBatch?.keyword ?? '',
+    gender: req.body?.gender || targetBatch?.gender || null,
+    slot: req.body?.slot || targetBatch?.targetSlot || '',
+  });
+  const resolvedPrep = prep.ok
+    ? prep
+    : targetBatch
+      ? buildManualRefillFallback(targetBatch, {
+          count: req.body?.count,
+          slot: req.body?.slot,
+          replaceItemIds,
+        })
+      : prep;
+  if (!resolvedPrep.ok) return res.json(resolvedPrep);
+  setPendingShopContext({
+    command: resolvedPrep.rawCommand,
+    shopUrl: resolvedPrep.shopUrl,
+    shopId: resolvedPrep.shopId,
+    username: resolvedPrep.username,
+    keyword: resolvedPrep.keyword,
+    gender: resolvedPrep.gender,
+    slot: resolvedPrep.slot,
+    count: resolvedPrep.count,
+    workflowId: resolvedPrep.workflowId,
+    openUrl: resolvedPrep.openUrl,
+    ...(targetBatch
+      ? {
+          targetBatchId: targetBatch.id,
+          targetBatchName: targetBatch.shopName || 'Lô hiện tại',
+          replaceItemIds: Array.isArray(replaceItemIds) ? replaceItemIds.map((x) => String(x)).filter(Boolean) : [],
+        }
+      : {}),
+  });
+  res.json({ ...resolvedPrep, targetBatchId: targetBatch?.id || null });
+}));
+app.options('/api/shop-batch/clear-context', extCors);
+app.post('/api/shop-batch/clear-context', extCors, wrap(async (_req, res) => {
+  res.json(clearPendingShopContext());
+}));
+app.options('/api/shop-batch/context', extCors);
+app.get('/api/shop-batch/context', extCors, wrap(async (req, res) => {
+  res.json({ ok: true, ...getShopPickerContext() });
+}));
+app.options('/api/shop-batch/import-items', extCors);
+app.post('/api/shop-batch/import-items', extCors, wrap(async (req, res) => {
+  res.json(createShopBatchFromItems(req.body || {}));
+}));
+app.post('/api/shop-batch/import-links', wrap(async (req, res) => {
+  res.json(await createShopBatchFromLinks(req.body || {}));
+}));
+app.options('/api/shop-batch/import-product-images', extCors);
+app.post('/api/shop-batch/import-product-images', extCors, wrap(async (req, res) => {
+  res.json(updateShopBatchItemImages(req.body || {}));
+}));
+app.post('/api/shop-batch/create', wrap(async (req, res) => {
+  res.json(await createShopBatch(req.body || {}));
+}));
+app.get('/api/shop-batch', wrap(async (req, res) => {
+  res.json({ batches: db.shopBatches || [], historyCount: (db.shopeeHistory || []).length });
+}));
+app.patch('/api/shop-batch/:batchId/items/:itemId', wrap(async (req, res) => {
+  res.json(updateShopBatchItem(req.params.batchId, req.params.itemId, req.body || {}));
+}));
+app.post('/api/shop-batch/:batchId/items/:itemId/replace', wrap(async (req, res) => {
+  res.json(await replaceShopBatchItem(req.params.batchId, req.params.itemId));
+}));
+app.delete('/api/shop-batch/:batchId', wrap(async (req, res) => {
+  db.shopBatches = (db.shopBatches || []).filter((b) => b.id !== req.params.batchId);
+  save();
+  res.json({ ok: true });
+}));
+app.get('/api/shopee/history', wrap(async (req, res) => {
+  res.json({ items: listShopeeHistory() });
+}));
+app.delete('/api/shopee/history/:itemId', wrap(async (req, res) => {
+  res.json({ ok: true, items: removeShopeeHistoryItem(req.params.itemId) });
 }));
 
 // ---------- Job tạo video ----------
@@ -1231,21 +1360,33 @@ const findProductRun = (id) => {
 // Dòng sản phẩm từng ảnh trang phục + kích thước ảnh kết quả (để trình duyệt vẽ PNG khung mã đúng độ phân giải)
 app.get('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
+  const dfltLogo = defaultBrandLogoPrefs();
   res.json({
     mode: productInputsOf(run.workflow).mode,
     rows: buildProductRows(run),
     frame: await frameSizeOf(run),
     products: run.products || {},
     badgePrefs: badgePrefsOf(run),
+    brandLogoDefaultSaved: !!db.settings.lookbookBrandLogo,
+    brandLogoDefaults: dfltLogo,
   });
 }));
-// Lưu mã / tên / giá / mô tả / ảnh chính / khung mã (PNG data URL) -> mã hoặc vị trí đổi so với ảnh đã in thì in lại
+// Lưu mã / tên / giá / mô tả / ảnh chính / khung mã / logo thương hiệu -> mã, vị trí hoặc logo đổi so với ảnh đã in thì in lại
 // (anh-model.js stage 'badge'); remerge = true khi có bước phải làm lại
 app.put('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
-  const rows = saveRunProducts(run, req.body?.products, { badgePrefs: req.body?.badgePrefs || null });
+  const rows = saveRunProducts(run, req.body?.products, {
+    badgePrefs: req.body?.badgePrefs || null,
+    saveBrandLogoDefault: !!req.body?.saveBrandLogoDefault,
+  });
   const remerge = resyncRun(run);
-  res.json({ rows, remerge, badgePrefs: badgePrefsOf(run), run: viewRun(run) });
+  res.json({
+    rows,
+    remerge,
+    badgePrefs: badgePrefsOf(run),
+    brandLogoDefaultSaved: !!db.settings.lookbookBrandLogo,
+    run: viewRun(run),
+  });
 }));
 // Excel theo hợp đồng DiamondShop; body { products } (tuỳ chọn) = dữ liệu đang sửa trên giao diện để xuất thử mà chưa lưu
 app.post('/api/runs/:id/products.xlsx', wrap(async (req, res) => {
@@ -1592,6 +1733,7 @@ if (fs.existsSync(dist)) {
   app.get('*', (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(dist, 'index.html')));
 }
 
+syncDiskKols();
 recoverJobs();
 setTimeout(advanceAll, 1000);
 backfillSources().catch((e) => console.error(e));

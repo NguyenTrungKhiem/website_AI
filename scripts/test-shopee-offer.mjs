@@ -8,6 +8,7 @@ import path from 'node:path';
 
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'wv-shopee-offer-'));
 process.env.DATA_DIR = DATA_DIR;
+process.env.SHOPEE_AFFILIATE_TAB = '0';
 
 const { parseRateBps, parseShopeeMoney, parseShopeeOffer, pickOffer, shopeeImageUrl, describeRates, applyBpsToVnd } = await import('../server/shopeeOffer.js');
 const { checkRaw, fetchShopeeOffer, LOGIN_MSG, normalizeCookie, parseCookieHeader, cookiesForChrome, testAffiliateCookie, clearOfferCache, affiliateStatus } = await import('../server/shopeeAffiliate.js');
@@ -261,6 +262,13 @@ function main() {
     assert.equal(noCk2.reason, 'noCookie');
     assert.equal(fake.st.gotos.length, 0, 'không cookie -> không mở trang nào');
     assert.equal((await testAffiliateCookie('')).ok, false);
+    // Đăng nhập trực tiếp trong Chrome Shopee (không dán cookie) -> vẫn gọi được với context đang mở
+    fake = makeContext();
+    const direct = await testAffiliateCookie('', { context: fake.ctx });
+    assert.equal(direct.ok, true, direct.message);
+    assert.equal(direct.commissionVnd, 20895);
+    assert.match(direct.message, /Kết nối Shopee dùng được/);
+    clearOfferCache();
     // Shopee đẩy sang verify/traffic -> blocked, không tự khoá 10 phút, ghi nhận lastBlock.kind = 'traffic'
     fake = makeContext('traffic');
     const tr = await testAffiliateCookie(COOKIE, { context: fake.ctx });

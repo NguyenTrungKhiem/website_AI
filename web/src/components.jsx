@@ -197,6 +197,79 @@ export function useAction() {
   return { busy, error, run, setError };
 }
 
+export const FLOW_IMAGE_MODEL_OPTIONS = [
+  'Nano Banana 3',
+  'Nano Banana 2.1',
+  'Nano Banana 3 Pro',
+  'Nano Banana 2',
+  'Nano Banana Pro',
+  'Nano Banana',
+];
+
+export const supportsFlowImageQuality = (model = 'Nano Banana 3') =>
+  /nano\s*banana\s*3(?:\.\d+)?\b/i.test(String(model || ''));
+
+export function FlowImageModelBar({ state, refresh, compact = false }) {
+  const currentModel = state?.settings?.flowImageModel || 'Nano Banana 3';
+  const currentQuality = String(state?.settings?.flowImageQuality || '2K').toUpperCase() === '1K' ? '1K' : '2K';
+  const hasQualityOpt = supportsFlowImageQuality(currentModel);
+  const isPresetQuick = currentModel === 'Nano Banana 3' || currentModel === 'Nano Banana 2.1';
+  const { busy, error, run } = useAction();
+
+  const apply = (patch) =>
+    run(async () => {
+      await api.saveSettings(patch);
+      await refresh?.();
+    });
+
+  return (
+    <div className="row" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: compact ? 4 : 10 }}>
+      <span className="small muted">{compact ? '🍌' : '🍌 Model ảnh Flow:'}</span>
+      {['Nano Banana 3', 'Nano Banana 2.1'].map((m) => (
+        <button
+          key={m}
+          type="button"
+          className={'small-btn' + (currentModel === m ? ' primary' : '')}
+          disabled={busy}
+          onClick={() => currentModel !== m && apply({ flowImageModel: m })}
+          title={m === 'Nano Banana 3'
+            ? 'Nano Banana 3 (có tuỳ chọn tạo 1K / 2K trên Flow, tải về bản 2K)'
+            : 'Nano Banana 2.1 (không có tuỳ chọn 1K/2K trên Flow, tải về bản 2K)'}
+        >
+          {m}
+        </button>
+      ))}
+      {!isPresetQuick && <span className="badge blue">{currentModel}</span>}
+      {hasQualityOpt ? (
+        <span className="row" style={{ gap: 4, alignItems: 'center', marginLeft: 4 }}>
+          <span className="small muted">Tạo:</span>
+          {['1K', '2K'].map((q) => (
+            <button
+              key={q}
+              type="button"
+              className={'small-btn' + (currentQuality === q ? ' primary-outline' : '')}
+              style={currentQuality === q ? { fontWeight: 700, background: 'rgba(108, 140, 255, 0.16)' } : undefined}
+              disabled={busy}
+              onClick={() => currentQuality !== q && apply({ flowImageQuality: q })}
+              title={`Chọn chất lượng ${q} khi tạo bằng ${currentModel} (ảnh tải về luôn là 2K)`}
+            >
+              {q}
+            </button>
+          ))}
+        </span>
+      ) : (
+        <span
+          className="small muted"
+          title="Nano Banana 2.1 không có nút 1K/2K trên bảng cài đặt Flow; hệ thống vẫn tải ảnh bản 2K"
+        >
+          · tải 2K
+        </span>
+      )}
+      {error && <span className="err small">{error}</span>}
+    </div>
+  );
+}
+
 export function FileDrop({ accept, multiple, onFiles, children }) {
   const ref = useRef();
   const [over, setOver] = useState(false);
@@ -436,7 +509,7 @@ export function BackViewControl({ frontId, backId, auto = false, onChange, state
       <FileDrop accept="image/*" onFiles={upload}>
         <button type="button" className="small-btn" disabled={busy} title="Tải ảnh mặt sau từ máy lên (kéo thả ảnh vào nút cũng được)">📁 Tải từ máy</button>
       </FileDrop>
-      <button type="button" className="small-btn" disabled={busy || !!pending || !frontId} onClick={() => start('create', () => api.renderBackAsset(frontId, backPrompt))} title={frontId ? 'AI tạo ảnh mặt sau từ ảnh mặt trước bằng Flow (Nano Banana, 0 credit)' : 'Cần có ảnh mặt trước để AI tạo mặt sau'}>
+      <button type="button" className="small-btn" disabled={busy || !!pending || !frontId} onClick={() => start('create', () => api.renderBackAsset(frontId, backPrompt))} title={frontId ? 'AI tạo ảnh mặt sau từ ảnh mặt trước bằng Flow (Nano Banana 3, 0 credit)' : 'Cần có ảnh mặt trước để AI tạo mặt sau'}>
         {pending?.what === 'create' ? `⏳ ${progress}` : '✨ AI tạo mặt sau'}
       </button>
       <button type="button" className="small-btn" disabled={busy || !!pending || !effectiveId} onClick={() => start('clean', () => api.cleanBackAsset(effectiveId, frontId))} title={effectiveId ? 'AI làm sạch ảnh mặt sau đang chọn: bỏ người / tay / móc / chữ, giữ đúng góc mặt sau (Flow, 0 credit)' : 'Chọn hoặc tải ảnh mặt sau trước'}>
@@ -895,7 +968,7 @@ export const ShopeeImport = ProductImport;
 // - Dưới: mọi kết quả đã làm sạch của các ảnh này, xếp cạnh nhau theo thứ tự tạo. Kết quả nằm trên server
 //   (ảnh nháp, nhận lại theo URL ảnh gốc) nên đóng/mở lại popup, bóc tách lại hay khởi động lại server vẫn còn.
 //   Rê chuột vào kết quả: 👁 Xem to · 🔄 Thử lại · ✓ Dùng · 🗑 Xoá (bấm 2 lần).
-function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter, onUse, onClose, product = null }) {
+export function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter, onUse, onClose, product = null }) {
   const defaults = state?.defaults || {};
   const settings = state?.settings || {};
   const [idx, setIdx] = useState(startIdx);
@@ -988,6 +1061,7 @@ function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter, onUse
             <b>{viewing ? `Kết quả sạch của ảnh #${srcNo[viewing.fromAssetId]}` : `Ảnh #${idx + 1}`}</b>
             <div className="small muted">{viewing ? viewing.name : cur.name || 'Ảnh sản phẩm'}</div>
           </div>
+          {engine !== 'mock' && <FlowImageModelBar state={state} refresh={refresh} compact />}
           {viewing ? (
             <div className="row" style={{ flexWrap: 'wrap', gap: '8px' }}>
               <button className="primary" disabled={busy} onClick={() => onUse(viewing.id)}>✓ Dùng ảnh này</button>

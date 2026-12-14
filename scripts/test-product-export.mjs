@@ -33,8 +33,8 @@ const { buildOverlayBadgeArgs } = await import('../server/ffmpeg.js');
 const { normalizeProductMeta, plainDescription } = await import('../server/productScraper.js');
 const { prefixFor, nextCode, assignCode, codeOfAsset } = await import('../server/productCodes.js');
 
-// 6 cột: mã, giá, mô tả, ĐÚNG 1 ảnh đã render, hoa hồng Shopee, Link Shopee Aff
-const CONTRACT = ['Mã sản phẩm', 'Giá (đ)', 'Mô tả', 'Ảnh', 'Hoa hồng Shopee (đ)', 'Link Shopee Aff'];
+// 6 cột: mã, giá, tên sản phẩm, ĐÚNG 1 ảnh đã render, hoa hồng Shopee, Link Shopee Aff
+const CONTRACT = ['Mã sản phẩm', 'Giá (đ)', 'Tên sản phẩm', 'Ảnh', 'Hoa hồng Shopee (đ)', 'Link Shopee Aff'];
 const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const assetOf = (id) => db.assets.find((a) => a.id === id);
 
@@ -268,7 +268,7 @@ async function main() {
   assert.equal(r2.getCell(1).value, 'VAY_11');
   assert.equal(typeof r2.getCell(2).value, 'number', 'giá là số');
   assert.equal(r2.getCell(2).value, 259000);
-  assert.equal(r2.getCell(3).value, 'Chất voan mát');
+  assert.equal(r2.getCell(3).value, 'Đầm hoa nhí dáng xoè', 'cột 3 = Tên sản phẩm');
   assert.equal(cellText(r2.getCell(4)), 'coded-run2-o1cc.png', 'ô Ảnh = tên file ảnh render (bản có mã)');
   assert.equal(r2.getCell(4).value.hyperlink, 'http://127.0.0.1:3001/media/outputs/coded-run2-o1cc.png', 'link tới ảnh trên server (baseUrl bỏ "/" cuối)');
   assert.equal(r2.getCell(5).value, 20895, 'hoa hồng là số');
@@ -277,6 +277,7 @@ async function main() {
   assert.equal(r2.getCell(6).value.hyperlink, 'https://s.shopee.vn/vay11');
   const r3 = ws.getRow(3);
   assert.equal(r3.getCell(2).value, 199000, 'giá dạng chuỗi vẫn ra số');
+  assert.equal(r3.getCell(3).value, 'Áo thun', 'cột 3 = Tên sản phẩm');
   assert.equal(r3.getCell(4).value ?? '', '', 'chưa render -> ô Ảnh trống');
   assert.equal(r3.getCell(5).value ?? null, null, 'không hoa hồng -> trống');
   assert.equal(r3.getCell(6).value ?? '', '', 'không link Aff -> trống');
@@ -287,7 +288,34 @@ async function main() {
   const wb3img = wb3.getWorksheet('San pham').getImages()[0];
   assert.equal(Math.floor(wb3img.range.tl.col), 3, 'ảnh nhúng nằm trong cột "Ảnh" (cột 4)');
   assert.equal(Math.floor(wb3img.range.tl.row), 1, 'ảnh nhúng ở dòng 2');
-  console.log('  ✔ 5 cột, giá / hoa hồng là số, ô Ảnh = tên file + link, ảnh render nhúng trong cột Ảnh');
+  console.log('  ✔ 6 cột, cột 3 = Tên sản phẩm, giá / hoa hồng là số, ô Ảnh = tên file + link, ảnh render nhúng trong cột Ảnh');
+
+  // 8b. Fallback từ db.shopBatches khi ảnh tải từ máy trong Wizard (chưa có asset.product) -> vẫn lên tên sản phẩm trong Excel
+  db.assets.push({ id: 'o_wiz', kind: 'product', name: 'local-upload.jpg', path: img });
+  db.shopBatches.push({
+    id: 'sb_wiz',
+    items: [{
+      itemId: '29643203174',
+      shopId: '888888',
+      title: 'SIMIHOUSE Váy Body Sườn Xám V51 Thun Ép Nhung',
+      price: 245000,
+      url: 'https://shopee.vn/product/888888/29643203174',
+      cleanedAssetId: 'o_wiz',
+    }],
+  });
+  const wizRun = {
+    id: 'run_wiz',
+    workflow: 'anh-model',
+    inputs: { model: 'm1', modelOutfits: [{ id: 'ow1', items: { set: 'o_wiz' } }] },
+    stages: { _jobs: { 'render:0:ow1': 'jr0' } },
+  };
+  db.runs.push(wizRun);
+  assert.equal(productMetaOf(assetOf('o_wiz')).title, 'SIMIHOUSE Váy Body Sườn Xám V51 Thun Ép Nhung');
+  const wizRows = buildProductRows(wizRun);
+  assert.equal(wizRows[0].name, 'SIMIHOUSE Váy Body Sườn Xám V51 Thun Ép Nhung');
+  const wizWb = await buildWorkbook(wizRows, { thumbnails: false });
+  assert.equal(wizWb.getWorksheet('San pham').getRow(2).getCell(3).value, 'SIMIHOUSE Váy Body Sườn Xám V51 Thun Ép Nhung');
+  console.log('  ✔ Tên sản phẩm từ Shop Batch Wizard tự điền vào cột 3 Excel ngay cả khi ảnh tải từ máy');
 
   // db.js ghi file sau 100ms (debounce) -> chờ ghi xong rồi mới dọn thư mục tạm
   await new Promise((r) => setTimeout(r, 300));

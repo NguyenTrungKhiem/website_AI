@@ -295,7 +295,7 @@ async function main() {
   assert.equal(run3.productCount, 1);
   console.log('  ✔ in lại khi đổi vị trí, dọn khi bỏ mã, lần chạy quay về Hoàn thành');
 
-  console.log('\n▶ 8. Excel 6 cột: Mã · Giá · Mô tả · Ảnh · Hoa hồng · Link Shopee Aff (dữ liệu đang sửa cũng xuất được)');
+  console.log('\n▶ 8. Excel 6 cột: Mã · Giá · Tên sản phẩm · Ảnh · Hoa hồng · Link Shopee Aff (dữ liệu đang sửa cũng xuất được)');
   const buf = await api('POST', `/api/runs/${run0.id}/products.xlsx`, { products: { [k1]: { code: 'AO_07', commission: 5200, affiliateUrl: 'https://s.shopee.vn/ao07Edit' } } });
   assert.ok(Buffer.isBuffer(buf) && buf.length > 2000);
   const wb = new ExcelJS.Workbook();
@@ -304,12 +304,12 @@ async function main() {
   assert.ok(ws, 'sheet "San pham"');
   const cellText = (c) => (c.value && typeof c.value === 'object' && 'text' in c.value ? c.value.text : c.value);
   const headers = ws.getRow(1).values.slice(1);
-  assert.deepEqual(headers, ['Mã sản phẩm', 'Giá (đ)', 'Mô tả', 'Ảnh', 'Hoa hồng Shopee (đ)', 'Link Shopee Aff']);
+  assert.deepEqual(headers, ['Mã sản phẩm', 'Giá (đ)', 'Tên sản phẩm', 'Ảnh', 'Hoa hồng Shopee (đ)', 'Link Shopee Aff']);
   assert.equal(ws.rowCount, 3, '1 tiêu đề + 2 sản phẩm');
   const x2 = ws.getRow(2);
   assert.equal(x2.getCell(1).value, 'VAY_01');
   assert.equal(x2.getCell(2).value, 259000);
-  assert.equal(x2.getCell(3).value, 'Chất voan mát\nForm xoè nhẹ');
+  assert.equal(x2.getCell(3).value, 'Đầm hoa nhí dáng xoè');
   assert.equal(cellText(x2.getCell(4)), path.basename(coded0), 'ô Ảnh = tên file ảnh có mã của bộ 1');
   assert.equal(x2.getCell(4).value.hyperlink, `${BASE}${run2.outputs[0].codedUrl}`, 'link ảnh theo host của request');
   assert.equal(x2.getCell(5).value, 27195, 'hoa hồng đọc lúc bóc link');
@@ -317,6 +317,7 @@ async function main() {
   const x3 = ws.getRow(3);
   assert.equal(x3.getCell(1).value, 'AO_07', 'mã đang sửa (chưa lưu) vẫn xuất');
   assert.equal(x3.getCell(2).value, 99000);
+  assert.equal(x3.getCell(3).value, 'Áo thun trơn');
   assert.equal(cellText(x3.getCell(4)), path.basename(localPath(run3.outputs[1].outputUrl)), 'bộ 2 đã bỏ mã -> ảnh render gốc');
   assert.equal(x3.getCell(5).value, 5200, 'hoa hồng đang sửa (chưa lưu) vẫn xuất');
   assert.equal(x3.getCell(6).value.hyperlink, 'https://s.shopee.vn/ao07Edit', 'link Shopee Aff đang sửa (chưa lưu) vẫn xuất');

@@ -11,11 +11,8 @@
 //   (assignCode), ghi ngược metadata để ảnh tự mang đủ tên / giá / link.
 // - codedImagesOf(run) / ensureCodedImages(run): in khung mã lên từng ảnh kết quả thành file riêng (ảnh gốc giữ nguyên) và biết
 //   khi nào phải in lại (anh-model.js stage 'badge' + sync).
-// - buildWorkbook(rows): workbook exceljs 5 cột (PRODUCT_COLUMNS): Mã sản phẩm · Giá (đ) · Mô tả · Ảnh (ĐÚNG 1 ảnh = ảnh model
-//   đã render, bản có mã nếu đã in, nhúng vào ô + tên file) · Hoa hồng Shopee (đ) (asset.product.commission, lấy khi bóc link
-//   qua affiliate.shopee.vn hoặc nhập tay). Từ 22/11/2026 KHÔNG còn Tên / Link Shopee / Ảnh 1–6 (CDN Shopee) / Danh mục / Ghi chú:
-//   DiamondShop (web-site-aff/src/lib/productImport.ts) hiện vẫn đòi "Tên sản phẩm" + "Link Shopee" và chỉ nhận ảnh CDN Shopee
-//   → phải cập nhật bộ nhập bên đó trước khi nhập file này.
+// - buildWorkbook(rows): workbook exceljs 6 cột (PRODUCT_COLUMNS): Mã sản phẩm · Giá (đ) · Tên sản phẩm · Ảnh (ĐÚNG 1 ảnh = ảnh model
+//   đã render, bản có mã nếu đã in, nhúng vào ô + tên file) · Hoa hồng Shopee (đ) · Link Shopee Aff.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -29,8 +26,8 @@ import { WORKFLOWS } from './workflows/index.js';
 
 // ---------- File Excel: 6 cột, đúng thứ tự ----------
 export const SHEET_NAME = 'San pham';
-export const PRODUCT_COLUMNS = ['Mã sản phẩm', 'Giá (đ)', 'Mô tả', 'Ảnh', 'Hoa hồng Shopee (đ)', 'Link Shopee Aff'];
-const COLUMN_WIDTHS = [14, 14, 60, 30, 20, 42];
+export const PRODUCT_COLUMNS = ['Mã sản phẩm', 'Giá (đ)', 'Tên sản phẩm', 'Ảnh', 'Hoa hồng Shopee (đ)', 'Link Shopee Aff'];
+const COLUMN_WIDTHS = [14, 14, 48, 30, 20, 42];
 const IMAGE_COL = PRODUCT_COLUMNS.indexOf('Ảnh'); // 0-based
 const AFF_COL = PRODUCT_COLUMNS.indexOf('Link Shopee Aff'); // 0-based
 const isHttp = (u) => typeof u === 'string' && /^https?:\/\/[^\s]+$/i.test(u.trim());
@@ -42,18 +39,149 @@ export const DEFAULT_BASE_URL = 'http://localhost:3001';
 
 // Vị trí mặc định của khung mã đơn lẻ: tâm khung ở giữa theo chiều ngang, 12% chiều cao tính từ trên (phía trên đầu nhân vật)
 export const DEFAULT_BADGE = { x: 0.5, y: 0.12, scale: 1 };
-const VALID_BADGE_STYLES = ['boutique_female', 'editorial_serif', 'modern_male', 'classic'];
+// Logo thương hiệu đè góc phải dưới (che logo Gemini trên ảnh 2K)
+export const DEFAULT_BRAND_LOGO = {
+  enabled: false,
+  type: 'image', // 'image' | 'text'
+  assetId: null,
+  text: '',
+  x: 0.905,
+  y: 0.95,
+  scale: 1,
+  opacity: 1,
+  coverGemini: true,
+  file: null,
+  hash: null,
+  frameWidth: null,
+};
+export const VALID_BADGE_STYLES = [
+  'laurel_script',
+  'great_vibes',
+  'parisienne',
+  'allura',
+  'sacramento',
+  'dancing_script',
+  'cormorant',
+  'cinzel',
+  'boutique_female',
+  'editorial_serif',
+  'modern_male',
+  'classic',
+];
+export const VALID_BADGE_FRAMES = ['none', 'laurel_wreath', 'botanical_corners', 'vine_arch', 'floral_oval', 'boutique_pill'];
+export const VALID_BADGE_TONES = ['light', 'champagne', 'ink'];
 const safeFilePart = (s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'item';
+const clampNum = (v, lo, hi, dflt) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+};
+
+export function normalizeBrandLogo(raw, fallback = DEFAULT_BRAND_LOGO) {
+  const f = fallback && typeof fallback === 'object' ? fallback : DEFAULT_BRAND_LOGO;
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : !!f.enabled,
+    type: src.type === 'text' ? 'text' : src.type === 'image' ? 'image' : (f.type === 'text' ? 'text' : 'image'),
+    assetId: src.assetId !== undefined ? (src.assetId ? String(src.assetId) : null) : (f.assetId || null),
+    text: src.text !== undefined ? String(src.text || '').trim().slice(0, 80) : (f.text || ''),
+    x: Math.round(clampNum(src.x, 0, 1, f.x ?? DEFAULT_BRAND_LOGO.x) * 1000) / 1000,
+    y: Math.round(clampNum(src.y, 0, 1, f.y ?? DEFAULT_BRAND_LOGO.y) * 1000) / 1000,
+    scale: Math.round(clampNum(src.scale, 0.3, 3, f.scale ?? 1) * 100) / 100,
+    opacity: Math.round(clampNum(src.opacity, 0.2, 1, f.opacity ?? 1) * 100) / 100,
+    coverGemini: typeof src.coverGemini === 'boolean' ? src.coverGemini : (f.coverGemini !== false),
+    file: exists(src.file) ? src.file : exists(f.file) ? f.file : null,
+    hash: src.hash || f.hash || null,
+    frameWidth: Number(src.frameWidth) > 0 ? Math.round(Number(src.frameWidth)) : (Number(f.frameWidth) > 0 ? Math.round(Number(f.frameWidth)) : null),
+  };
+}
+
+/** Cấu hình logo thương hiệu mặc định (ưu tiên bản người dùng lưu riêng cho lookbook, hoặc lấy từ Cài đặt chung). */
+export function defaultBrandLogoPrefs() {
+  const saved = db.settings?.lookbookBrandLogo;
+  if (saved && typeof saved === 'object') {
+    const norm = normalizeBrandLogo(saved, DEFAULT_BRAND_LOGO);
+    if (norm.type === 'image' && norm.assetId && !db.assets.some((a) => a.id === norm.assetId)) {
+      norm.assetId = null;
+    }
+    return norm;
+  }
+  const settingsAsset = db.settings?.watermarkImageId
+    ? db.assets.find((a) => a.id === db.settings.watermarkImageId && exists(a.path))
+    : null;
+  const settingsText = String(db.settings?.watermarkText || '').trim().slice(0, 80);
+  return {
+    ...DEFAULT_BRAND_LOGO,
+    enabled: false,
+    type: settingsAsset ? 'image' : settingsText ? 'text' : 'image',
+    assetId: settingsAsset?.id || null,
+    text: settingsText,
+  };
+}
 
 /**
- * Tuỳ chọn kiểu chữ / hiển thị khung mã của 1 lần chạy. Mặc định Nữ dùng 'boutique_female', Nam dùng 'modern_male'.
+ * Tuỳ chọn kiểu chữ / khung hoa lá / màu sắc / logo thương hiệu của 1 lần chạy.
+ * Mặc định Nữ dùng font chữ ký Laurel + vòng lá nguyệt quế; Nam dùng Space Grotesk + khung tối giản.
  */
 export function badgePrefsOf(run) {
-  const dflt = run?.workflow === 'anh-model-nam' ? 'modern_male' : 'boutique_female';
-  const style = VALID_BADGE_STYLES.includes(run?.badgePrefs?.style) ? run.badgePrefs.style : dflt;
+  const isMale = run?.workflow === 'anh-model-nam';
+  const dfltStyle = isMale ? 'modern_male' : 'laurel_script';
+  const dfltFrame = isMale ? 'boutique_pill' : 'laurel_wreath';
+  const style = VALID_BADGE_STYLES.includes(run?.badgePrefs?.style) ? run.badgePrefs.style : dfltStyle;
+  const frame = VALID_BADGE_FRAMES.includes(run?.badgePrefs?.frame) ? run.badgePrefs.frame : dfltFrame;
+  const tone = VALID_BADGE_TONES.includes(run?.badgePrefs?.tone) ? run.badgePrefs.tone : 'light';
+  const dfltLogo = defaultBrandLogoPrefs();
+  const brandLogo = run?.badgePrefs?.brandLogo && typeof run.badgePrefs.brandLogo === 'object'
+    ? normalizeBrandLogo(run.badgePrefs.brandLogo, dfltLogo)
+    : { ...dfltLogo, enabled: false };
   return {
     style,
+    frame,
+    tone,
+    softCase: typeof run?.badgePrefs?.softCase === 'boolean' ? run.badgePrefs.softCase : !isMale,
     showSlotPrefix: run?.badgePrefs?.showSlotPrefix !== false,
+    brandLogo,
+  };
+}
+
+export function resolveBrandLogoOverlay(brandLogo) {
+  if (!brandLogo?.enabled) return null;
+  const x = r3(brandLogo.x, DEFAULT_BRAND_LOGO.x);
+  const y = r3(brandLogo.y, DEFAULT_BRAND_LOGO.y);
+  const scale = Math.round(clamp(num(brandLogo.scale, 1), 0.3, 3) * 100) / 100;
+  const opacity = Math.round(clamp(num(brandLogo.opacity, 1), 0.2, 1) * 100) / 100;
+  const coverGemini = brandLogo.coverGemini !== false;
+  if (brandLogo.type === 'text') {
+    if (!exists(brandLogo.file)) return null;
+    return {
+      kind: 'text',
+      file: brandLogo.file,
+      text: brandLogo.text || '',
+      x,
+      y,
+      scale,
+      opacity,
+      coverGemini,
+      frameWidth: brandLogo.frameWidth || null,
+      hash: brandLogo.hash || path.basename(brandLogo.file),
+    };
+  }
+  const asset = brandLogo.assetId ? db.assets.find((a) => a.id === brandLogo.assetId) : null;
+  if (!asset || !exists(asset.path)) return null;
+  let hash = asset.id;
+  try {
+    const st = fs.statSync(asset.path);
+    hash = `${asset.id}-${st.size}-${Math.round(st.mtimeMs)}`;
+  } catch {}
+  return {
+    kind: 'image',
+    assetId: asset.id,
+    file: asset.path,
+    x,
+    y,
+    scale,
+    opacity,
+    coverGemini,
+    hash,
   };
 }
 
@@ -179,13 +307,53 @@ function assetChain(asset) {
 }
 const compact = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)));
 
+const isRealProductTitle = (t) => !!t && !/^Sản phẩm #\d+$/i.test(String(t).trim());
+
 /**
  * Metadata sản phẩm của 1 ảnh: của chính nó, thiếu gì thì lấy từ ảnh gốc (ảnh làm sạch bằng Flow "làm mới ảnh", ảnh sao chép
- * giữ product của nguồn) — nên ảnh trang phục đã làm mới vẫn có tên / giá / link Shopee lúc bóc tách. null = không có.
+ * giữ product của nguồn) — nếu vẫn thiếu hoặc title còn là placeholder, lấy thêm từ `db.shopBatches`. null = không có.
  */
 export function productMetaOf(asset) {
+  const chain = assetChain(asset);
   let meta = null;
-  for (const a of assetChain(asset)) if (a?.product) meta = { ...a.product, ...compact(meta) };
+  for (const a of chain) if (a?.product) meta = { ...a.product, ...compact(meta) };
+
+  const chainIds = new Set(chain.map((a) => a.id));
+  const wantItemId = meta?.itemId ? String(meta.itemId).trim() : '';
+  let batchItem = null;
+  for (const b of db.shopBatches || []) {
+    for (const it of b?.items || []) {
+      if ((it?.cleanedAssetId && chainIds.has(it.cleanedAssetId)) || (wantItemId && String(it?.itemId || '') === wantItemId)) {
+        batchItem = it;
+        break;
+      }
+    }
+    if (batchItem) break;
+  }
+
+  if (batchItem) {
+    const batchTitle = isRealProductTitle(batchItem.title) ? String(batchItem.title).trim() : '';
+    const batchMeta = compact({
+      title: batchTitle || undefined,
+      rawTitle: isRealProductTitle(batchItem.rawTitle) ? String(batchItem.rawTitle).trim() : undefined,
+      price: batchItem.price ?? undefined,
+      url: batchItem.url || undefined,
+      affiliateUrl: batchItem.affiliateUrl || undefined,
+      platform: batchItem.platform || undefined,
+      shopId: batchItem.shopId || undefined,
+      itemId: batchItem.itemId || undefined,
+      commission: batchItem.commission ?? undefined,
+      commissionRateBps: batchItem.commissionRateBps ?? undefined,
+      description: batchItem.description || undefined,
+      features: Array.isArray(batchItem.features) && batchItem.features.length ? batchItem.features : undefined,
+    });
+    if (Object.keys(batchMeta).length) {
+      meta = { ...batchMeta, ...compact(meta) };
+      if (!isRealProductTitle(meta.title) && batchTitle) {
+        meta.title = batchTitle;
+      }
+    }
+  }
   return meta;
 }
 // URL ảnh gốc (CDN Shopee) mà ảnh này (hoặc ảnh nguồn của nó) được tải về từ đó
@@ -292,7 +460,7 @@ export function buildProductRows(run, { override = null } = {}) {
     const savedRaw = run.products?.[item.key] || {};
     const s = { ...savedRaw, ...(override?.[item.key] || {}) };
 
-    const name = str(s.name, 200) || meta?.title || cleanAssetName(asset?.name) || `Sản phẩm ${item.index}`;
+    const name = str(s.name, 200) || str(meta?.title, 200) || cleanAssetName(asset?.name) || `Sản phẩm ${item.index}`;
     // Ảnh gốc Shopee (CDN) chỉ để hiện trên giao diện / tham khảo — Excel không còn xuất
     const images = uniq([asset && sourceUrlOf(asset), ...(meta?.images || [])].filter(isHttps)).slice(0, 6);
 
@@ -394,6 +562,7 @@ export async function frameSizeOf(run) {
  */
 export function codedImagesOf(run) {
   if (!productInputsOf(run.workflow)) return [];
+  const brandLogo = resolveBrandLogoOverlay(badgePrefsOf(run).brandLogo);
   const groups = new Map();
   for (const item of productItemsOf(run)) {
     const g = groups.get(item.outfitKey) || [];
@@ -424,15 +593,28 @@ export function codedImagesOf(run) {
         });
       }
     }
-    const wanted = !!(badges.length && exists(src));
-    // Giữ nguyên định dạng sig cũ khi là run đơn giản 1 ảnh -> không làm các lần chạy cũ bị đánh dấu stale
+    const wanted = !!((badges.length || brandLogo) && exists(src));
+    // Giữ nguyên định dạng sig cũ khi là run đơn giản 1 ảnh và không bật logo -> không làm các lần chạy cũ bị đánh dấu stale
     const sig = !wanted
       ? null
-      : isLegacySingle
+      : isLegacySingle && !brandLogo
         ? JSON.stringify({ c: badges[0].code, x: badges[0].x, y: badges[0].y, h: badges[0].hash, src })
         : JSON.stringify({
             src,
             badges: badges.map((b) => ({ k: b.key, c: b.code, x: b.x, y: b.y, h: b.hash })),
+            ...(brandLogo
+              ? {
+                  logo: {
+                    k: brandLogo.kind,
+                    h: brandLogo.hash,
+                    x: brandLogo.x,
+                    y: brandLogo.y,
+                    s: brandLogo.scale,
+                    o: brandLogo.opacity,
+                    cg: brandLogo.coverGemini,
+                  },
+                }
+              : {}),
           });
     const cur = run.codedOutputs?.[outfitKey]
       || groupItems.map((it) => run.products?.[it.key]?.coded).find((c) => c?.path)
@@ -445,6 +627,8 @@ export function codedImagesOf(run) {
       codes: badges.map((b) => b.code),
       code: badges.map((b) => b.code).join(' · ') || null,
       badges,
+      brandLogo,
+      hasLogo: !!brandLogo,
       src,
       wanted,
       sig,
@@ -457,7 +641,7 @@ export function codedImagesOf(run) {
 }
 export const codedImagesStale = (run) => codedImagesOf(run).some((c) => c.stale);
 
-// In / in lại / dọn ảnh có mã cho các Bộ stale. Trả về true nếu có gì đổi. (1 lệnh ffmpeg chồng toàn bộ mã của Bộ)
+// In / in lại / dọn ảnh có mã & logo thương hiệu cho các Bộ stale. Trả về true nếu có gì đổi. (1 lệnh ffmpeg duy nhất)
 export async function ensureCodedImages(run) {
   let changed = false;
   run.codedOutputs ||= {};
@@ -474,9 +658,41 @@ export async function ensureCodedImages(run) {
       changed = true;
       continue;
     }
-    const { width } = await probe(c.src).catch(() => ({ width: 0 }));
-    await overlayBadges({ src: c.src, badges: c.badges, dest: c.dest, width });
-    const record = { path: c.dest, sig: c.sig, codes: c.codes, at: Date.now() };
+    const { width, height } = await probe(c.src).catch(() => ({ width: 0, height: 0 }));
+    const overlays = [...c.badges];
+    let delogoBox = null;
+    if (c.brandLogo) {
+      if (c.brandLogo.kind === 'image') {
+        const targetWidth = Math.max(36, Math.round((width || 1080) * 0.14 * (c.brandLogo.scale || 1)));
+        overlays.push({
+          file: c.brandLogo.file,
+          x: c.brandLogo.x,
+          y: c.brandLogo.y,
+          targetWidth,
+          opacity: c.brandLogo.opacity,
+        });
+      } else {
+        overlays.push({
+          file: c.brandLogo.file,
+          x: c.brandLogo.x,
+          y: c.brandLogo.y,
+          frameWidth: c.brandLogo.frameWidth,
+          opacity: c.brandLogo.opacity,
+        });
+      }
+      if (c.brandLogo.coverGemini && width > 0 && height > 0) {
+        const bw = Math.max(36, Math.round(width * 0.105));
+        const bh = Math.max(36, Math.round(width * 0.105));
+        delogoBox = {
+          x: Math.round(c.brandLogo.x * width - bw / 2),
+          y: Math.round(c.brandLogo.y * height - bh / 2),
+          w: bw,
+          h: bh,
+        };
+      }
+    }
+    await overlayBadges({ src: c.src, badges: overlays, dest: c.dest, width, height, delogoBox });
+    const record = { path: c.dest, sig: c.sig, codes: c.codes, hasLogo: !!c.brandLogo, at: Date.now() };
     run.codedOutputs[c.outfitKey] = record;
     for (const k of c.itemKeys) {
       if (run.products?.[k]) run.products[k].coded = record;
@@ -492,11 +708,26 @@ const PNG_PREFIX = 'data:image/png;base64,';
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 const MAX_PNG_BYTES = 4 * 1024 * 1024;
 
+function decodePngDataUrl(dataUrl, destFile, { frameWidth = null, frameHeight = null, label = 'Ảnh khung mã' } = {}) {
+  if (!String(dataUrl).startsWith(PNG_PREFIX)) throw new Error(`${label} phải là ảnh PNG (data URL)`);
+  const buf = Buffer.from(String(dataUrl).slice(PNG_PREFIX.length), 'base64');
+  if (!buf.length || buf.length > MAX_PNG_BYTES || !buf.subarray(0, 4).equals(PNG_MAGIC)) {
+    throw new Error(`${label} không hợp lệ hoặc quá lớn`);
+  }
+  return {
+    buf,
+    file: destFile,
+    hash: crypto.createHash('sha1').update(buf).digest('hex').slice(0, 10),
+    frameWidth: int(frameWidth) || null,
+    frameHeight: int(frameHeight) || null,
+  };
+}
+
 /**
- * Lưu mã / tên / giá / mô tả / hoa hồng / khung mã cho từng mục + badgePrefs (style font, showSlotPrefix).
+ * Lưu mã / tên / giá / mô tả / hoa hồng / khung mã cho từng mục + badgePrefs (style font, frame, tone, showSlotPrefix, brandLogo).
  * Cho phép dùng cùng 1 mã khi cùng 1 sản phẩm xuất hiện ở nhiều Bộ phối (Mix & Match), chỉ chặn trùng mã giữa 2 ảnh khác nhau.
  */
-export function saveRunProducts(run, products, { badgePrefs = null } = {}) {
+export function saveRunProducts(run, products, { badgePrefs = null, saveBrandLogoDefault = false } = {}) {
   if (!products || typeof products !== 'object' || Array.isArray(products)) throw new Error('Thiếu dữ liệu sản phẩm');
   if (!productInputsOf(run.workflow)) throw new Error('Quy trình này không có bảng Mã & sản phẩm');
   // Bước 1: kiểm tra & dựng toàn bộ dữ liệu mới trước, chưa ghi gì — một mục lỗi (mã trùng / PNG hỏng) thì không mục nào bị ghi dở
@@ -538,25 +769,74 @@ export function saveRunProducts(run, products, { badgePrefs = null } = {}) {
     entry.badge.scale = clamp(num(b.scale, entry.badge.scale), 0.3, 3);
     let png = null;
     if (typeof b.png === 'string' && b.png.length) {
-      if (!b.png.startsWith(PNG_PREFIX)) throw new Error('Khung mã phải là ảnh PNG (data URL)');
-      const buf = Buffer.from(b.png.slice(PNG_PREFIX.length), 'base64');
-      if (!buf.length || buf.length > MAX_PNG_BYTES || !buf.subarray(0, 4).equals(PNG_MAGIC)) throw new Error('Ảnh khung mã không hợp lệ hoặc quá lớn');
-      png = { buf, file: path.join(DIRS.assets, `badge-${run.id}-${safeFilePart(key)}.png`), frameWidth: int(b.frameWidth) || null, frameHeight: int(b.frameHeight) || null };
+      png = decodePngDataUrl(b.png, path.join(DIRS.assets, `badge-${run.id}-${safeFilePart(key)}.png`), {
+        frameWidth: b.frameWidth,
+        frameHeight: b.frameHeight,
+        label: 'Khung mã',
+      });
     }
     pending.push({ item, key, code, entry, png });
   }
 
+  let preparedBrandLogo = null;
+  let brandLogoPng = null;
+  if (badgePrefs && typeof badgePrefs === 'object' && badgePrefs.brandLogo && typeof badgePrefs.brandLogo === 'object') {
+    const curLogo = badgePrefsOf(run).brandLogo || DEFAULT_BRAND_LOGO;
+    const rawLogo = badgePrefs.brandLogo;
+    preparedBrandLogo = normalizeBrandLogo(rawLogo, curLogo);
+    if (typeof rawLogo.png === 'string' && rawLogo.png.length) {
+      brandLogoPng = decodePngDataUrl(rawLogo.png, path.join(DIRS.assets, `badge-${run.id}-brandlogo.png`), {
+        frameWidth: rawLogo.frameWidth,
+        frameHeight: rawLogo.frameHeight,
+        label: 'Logo thương hiệu',
+      });
+    } else if (curLogo.file && exists(curLogo.file)) {
+      preparedBrandLogo.file = curLogo.file;
+      preparedBrandLogo.hash = curLogo.hash;
+      preparedBrandLogo.frameWidth = curLogo.frameWidth;
+    } else {
+      preparedBrandLogo.file = null;
+      preparedBrandLogo.hash = null;
+      preparedBrandLogo.frameWidth = null;
+    }
+  }
+
   // Bước 2: ghi
   if (badgePrefs && typeof badgePrefs === 'object') {
-    const style = VALID_BADGE_STYLES.includes(badgePrefs.style) ? badgePrefs.style : badgePrefsOf(run).style;
-    run.badgePrefs = { style, showSlotPrefix: badgePrefs.showSlotPrefix !== false };
+    const cur = badgePrefsOf(run);
+    const style = VALID_BADGE_STYLES.includes(badgePrefs.style) ? badgePrefs.style : cur.style;
+    const frame = VALID_BADGE_FRAMES.includes(badgePrefs.frame) ? badgePrefs.frame : cur.frame;
+    const tone = VALID_BADGE_TONES.includes(badgePrefs.tone) ? badgePrefs.tone : cur.tone;
+    const softCase = typeof badgePrefs.softCase === 'boolean' ? badgePrefs.softCase : cur.softCase;
+    const nextPrefs = { style, frame, tone, softCase, showSlotPrefix: badgePrefs.showSlotPrefix !== false };
+    if (preparedBrandLogo) {
+      if (brandLogoPng) {
+        fs.writeFileSync(brandLogoPng.file, brandLogoPng.buf);
+        preparedBrandLogo.file = brandLogoPng.file;
+        preparedBrandLogo.hash = brandLogoPng.hash;
+        preparedBrandLogo.frameWidth = brandLogoPng.frameWidth;
+      }
+      nextPrefs.brandLogo = preparedBrandLogo;
+      if (saveBrandLogoDefault) {
+        const defLogo = { ...preparedBrandLogo };
+        if (defLogo.file && exists(defLogo.file)) {
+          const defFile = path.join(DIRS.assets, 'brandlogo-default.png');
+          if (defFile !== defLogo.file) fs.copyFileSync(defLogo.file, defFile);
+          defLogo.file = defFile;
+        }
+        db.settings.lookbookBrandLogo = defLogo;
+      }
+    } else if (run.badgePrefs?.brandLogo) {
+      nextPrefs.brandLogo = run.badgePrefs.brandLogo;
+    }
+    run.badgePrefs = nextPrefs;
   }
   run.products ||= {};
   for (const { item, key, code, entry, png } of pending) {
     if (png) {
       fs.writeFileSync(png.file, png.buf);
       entry.badge.file = png.file;
-      entry.badge.hash = crypto.createHash('sha1').update(png.buf).digest('hex').slice(0, 10);
+      entry.badge.hash = png.hash;
       entry.badge.frameWidth = png.frameWidth;
       entry.badge.frameHeight = png.frameHeight;
     }
@@ -566,6 +846,9 @@ export function saveRunProducts(run, products, { badgePrefs = null } = {}) {
     if (asset && code) {
       if (codeOfAsset(asset.id) !== code) assignCode(asset.id, code);
       asset.product = { ...(productMetaOf(asset) || {}), code };
+    }
+    if (asset && entry.name && entry.name !== (productMetaOf(asset)?.title || '')) {
+      asset.product = { ...(productMetaOf(asset) || {}), title: entry.name };
     }
     if (asset && entry.commission != null && entry.commission !== productMetaOf(asset)?.commission) {
       asset.product = { ...(productMetaOf(asset) || {}), commission: entry.commission };
@@ -596,8 +879,8 @@ async function thumbImage(file) {
 }
 
 /**
- * Dựng workbook 6 cột (`PRODUCT_COLUMNS`). Cột "Ảnh": ảnh render nhúng trong ô (108×192) + link tới URL media;
- * cột "Link Shopee Aff": link Aff đi theo ảnh sản phẩm (clickable hyperlink nếu là URL http/https).
+ * Dựng workbook 6 cột (`PRODUCT_COLUMNS`: Mã sản phẩm · Giá (đ) · Tên sản phẩm · Ảnh · Hoa hồng Shopee (đ) · Link Shopee Aff).
+ * Cột "Ảnh": ảnh render nhúng trong ô (108×192) + link tới URL media; cột "Link Shopee Aff": clickable hyperlink nếu là URL http/https.
  */
 export async function buildWorkbook(rows, { thumbnails = true, baseUrl = DEFAULT_BASE_URL } = {}) {
   const wb = new ExcelJS.Workbook();
@@ -626,8 +909,9 @@ export async function buildWorkbook(rows, { thumbnails = true, baseUrl = DEFAULT
       exportedSku.add(skuKey);
     }
     const renderName = r.renderName || (r.renderPath ? path.basename(r.renderPath) : '');
+    const productName = str(r.name, 200);
     const affLink = str(r.affiliateUrl ?? r.shopeeUrl, 2000);
-    const row = ws.addRow([r.code || '', money(r.price), r.description || '', renderName, money(r.commission), affLink]);
+    const row = ws.addRow([r.code || '', money(r.price), productName, renderName, money(r.commission), affLink]);
     row.height = ROW_HEIGHT_PT;
     row.alignment = { vertical: 'top', wrapText: true };
     for (const col of [2, 5]) {

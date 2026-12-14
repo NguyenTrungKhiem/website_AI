@@ -4,26 +4,40 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useAction } from '../components.jsx';
+import {
+  CAPTION_CATEGORIES,
+  DEFAULT_TIKTOK_HASHTAGS,
+  buildSlidePostCopy,
+  composeSlideCaption,
+  formatTemplateText,
+} from '../tiktokCaptions.js';
+
+const HASHTAG_STORAGE_KEY = 'wv_tiktok_slide_hashtags';
 
 function toLocalISO(d) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function defaultCaptionFor(pack, idx) {
-  const codes = pack.flatMap((o) => (o.codes?.length ? o.codes : o.code ? [o.code] : []));
-  const codeLine = codes.length ? `🏷️ Mã sản phẩm: ${codes.join(' · ')}\n` : '';
-  return `${codeLine}✨ Lướt xem từng outfit trong bài ${idx + 1} nhé! #thoitrang #outfit #lookbook`;
-}
-
-export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, onClose }) {
+export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, onClose, onOpenProducts = null }) {
   const { busy, error, run, setError } = useAction();
+  const gender = r?.workflow === 'anh-model-nam' ? 'male' : 'female';
+  const assets = state?.assets || [];
+  const [commonHashtags, setCommonHashtags] = useState(() => {
+    try { return localStorage.getItem(HASHTAG_STORAGE_KEY) || DEFAULT_TIKTOK_HASHTAGS; } catch { return DEFAULT_TIKTOK_HASHTAGS; }
+  });
+  const [initialCopies] = useState(() =>
+    packs.map((p, i) => buildSlidePostCopy(p, { packIndex: i, hashtags: commonHashtags, assets, gender })),
+  );
   const [accounts, setAccounts] = useState([]);
   const [loadingAcc, setLoadingAcc] = useState(false);
   const [selectedAccIds, setSelectedAccIds] = useState([]);
   const [selectedPackIdx, setSelectedPackIdx] = useState(() => packs.filter((p) => p.length >= 2).map((_, i) => i));
-  const [captions, setCaptions] = useState(() => Object.fromEntries(packs.map((p, i) => [i, defaultCaptionFor(p, i)])));
-  const [titles, setTitles] = useState(() => Object.fromEntries(packs.map((p, i) => [i, `Lookbook Bài ${i + 1} (${p.length} outfit)`])));
+  const [packMeta, setPackMeta] = useState(() =>
+    Object.fromEntries(initialCopies.map((c, i) => [i, { categoryId: c.categoryId, templateIndex: c.templateIndex }])),
+  );
+  const [captions, setCaptions] = useState(() => Object.fromEntries(initialCopies.map((c, i) => [i, c.caption])));
+  const [titles, setTitles] = useState(() => Object.fromEntries(initialCopies.map((c, i) => [i, c.title])));
   const [useCoded, setUseCoded] = useState(true);
   const [postMode, setPostMode] = useState('draft'); // 'draft' | 'direct'
   const [autoAddMusic, setAutoAddMusic] = useState(true);
@@ -31,6 +45,36 @@ export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, 
   const [startAt, setStartAt] = useState(() => toLocalISO(new Date(Date.now() + 60 * 60 * 1000)));
   const [gapHours, setGapHours] = useState(4);
   const [doneCount, setDoneCount] = useState(null);
+
+  const saveCommonHashtags = (next) => {
+    setCommonHashtags(next);
+    try { localStorage.setItem(HASHTAG_STORAGE_KEY, next); } catch {}
+  };
+
+  const applyTemplate = (packIdx, { categoryId, templateIndex, hashtagsOverride } = {}) => {
+    const copy = buildSlidePostCopy(packs[packIdx] || [], {
+      packIndex: packIdx,
+      categoryId,
+      templateIndex,
+      hashtags: hashtagsOverride ?? commonHashtags,
+      assets,
+      gender,
+    });
+    setPackMeta((m) => ({ ...m, [packIdx]: { categoryId: copy.categoryId, templateIndex: copy.templateIndex } }));
+    setTitles((t) => ({ ...t, [packIdx]: copy.title }));
+    setCaptions((c) => ({ ...c, [packIdx]: copy.caption }));
+  };
+
+  const applyHashtagsToAll = (nextTags) => {
+    saveCommonHashtags(nextTags);
+    setCaptions((prev) => {
+      const next = { ...prev };
+      packs.forEach((p, i) => {
+        next[i] = composeSlideCaption(p, { title: titles[i] || '', hashtags: nextTags });
+      });
+      return next;
+    });
+  };
 
   const hasZernioKey = !!state.settings?.zernioApiKey?.trim();
 
@@ -140,13 +184,50 @@ export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, 
           <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginTop: 4 }}>
             <label className="check small">
               <input type="checkbox" checked={useCoded} onChange={(e) => setUseCoded(e.target.checked)} />
-              Ưu tiên dùng ảnh <b>đã in mã sản phẩm</b> (thiếu thì dùng ảnh gốc)
+              Ưu tiên dùng ảnh <b>đã in mã sản phẩm & logo</b> (thiếu thì dùng ảnh gốc)
             </label>
             <label className="check small">
               <input type="checkbox" checked={autoAddMusic} onChange={(e) => setAutoAddMusic(e.target.checked)} />
               🎵 Bật TikTok tự ghép nhạc xu hướng (<code>auto_add_music</code>)
             </label>
           </div>
+
+          {(() => {
+            const allSlides = packs.flat();
+            const totalSlides = allSlides.length;
+            const logoReadyCount = allSlides.filter((o) => o.codedUrl && !o.codedStale && o.codedHasLogo).length;
+            const staleCount = allSlides.filter((o) => o.codedStale).length;
+            if (!totalSlides) return null;
+            if (useCoded && logoReadyCount === totalSlides && !staleCount) {
+              return (
+                <div className="merge-note ok">
+                  ✓ Đã chèn logo thương hiệu che logo Gemini ở góc phải dưới trên cả {logoReadyCount}/{totalSlides} slide.
+                </div>
+              );
+            }
+            return (
+              <div className="merge-note warn row between" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span>
+                  {!useCoded
+                    ? '⚠ Đang tắt "Ưu tiên dùng ảnh đã in mã & logo" — slide sẽ dùng ảnh gốc chưa gắn logo.'
+                    : staleCount > 0
+                      ? '⚠ Logo hoặc mã sản phẩm vừa thay đổi nhưng chưa in lại bản mới.'
+                      : logoReadyCount > 0
+                        ? `⚠ Mới có ${logoReadyCount}/${totalSlides} slide được gắn logo che logo Gemini góc phải dưới.`
+                        : '⚠ Các slide hiện chưa gắn logo thương hiệu che logo Gemini ở góc phải dưới.'}
+                </span>
+                {onOpenProducts && (
+                  <button
+                    type="button"
+                    className="small-btn primary-outline"
+                    onClick={() => { onClose(); onOpenProducts(); }}
+                  >
+                    🏷️ Mở Mã & sản phẩm để gắn logo
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
             <label className="check small">
@@ -182,10 +263,39 @@ export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, 
         </div>
 
         <div className="stack" style={{ gap: 8 }}>
-          <b>2. Chọn bài & chỉnh Caption ({selectedPackIdx.length}/{packs.length} bài được chọn)</b>
+          <b>2. Chọn bài &amp; chỉnh Caption ({selectedPackIdx.length}/{packs.length} bài được chọn)</b>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span className="small muted">Hashtag chung:</span>
+            <input
+              style={{ flex: '1 1 280px', minWidth: 200 }}
+              value={commonHashtags}
+              onChange={(e) => saveCommonHashtags(e.target.value)}
+              placeholder={DEFAULT_TIKTOK_HASHTAGS}
+            />
+            <button
+              type="button"
+              className="small-btn"
+              onClick={() => applyHashtagsToAll(commonHashtags)}
+              title="Cập nhật hashtag chung vào caption của tất cả bài"
+            >
+              ↻ Áp dụng cho tất cả bài
+            </button>
+            {commonHashtags !== DEFAULT_TIKTOK_HASHTAGS && (
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => applyHashtagsToAll(DEFAULT_TIKTOK_HASHTAGS)}
+                title="Khôi phục bộ hashtag mặc định"
+              >
+                Mặc định
+              </button>
+            )}
+          </div>
           {packs.map((pack, i) => {
             const tooShort = pack.length < 2;
             const checked = !tooShort && selectedPackIdx.includes(i);
+            const meta = packMeta[i] || { categoryId: 'general', templateIndex: 0 };
+            const cat = CAPTION_CATEGORIES.find((c) => c.id === meta.categoryId) || CAPTION_CATEGORIES[CAPTION_CATEGORIES.length - 1];
             return (
               <div key={i} className="card stack" style={{ padding: 10 }}>
                 <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -202,13 +312,49 @@ export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, 
                 </div>
                 {checked && (
                   <div className="stack" style={{ gap: 6 }}>
-                    <input
-                      value={titles[i] || ''}
-                      onChange={(e) => setTitles((t) => ({ ...t, [i]: e.target.value }))}
-                      placeholder="Tiêu đề tham khảo..."
-                    />
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span className="small muted">🏷️ Loại SP:</span>
+                      <select
+                        style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+                        value={meta.categoryId}
+                        onChange={(e) => applyTemplate(i, { categoryId: e.target.value, templateIndex: i })}
+                      >
+                        {CAPTION_CATEGORIES.map((c) => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="small-btn"
+                        onClick={() => applyTemplate(i, { categoryId: meta.categoryId, templateIndex: meta.templateIndex + 1 })}
+                        title="Đổi sang mẫu tiêu đề khác cùng loại sản phẩm"
+                      >
+                        🎲 Đổi mẫu khác
+                      </button>
+                      {cat.templates.map((tpl, ti) => (
+                        <button
+                          key={ti}
+                          type="button"
+                          className={'small-btn' + (meta.templateIndex === ti ? ' primary-outline' : '')}
+                          style={meta.templateIndex === ti ? { fontWeight: 700, background: 'rgba(108, 140, 255, 0.16)' } : undefined}
+                          title={formatTemplateText(tpl, { count: pack.length })}
+                          onClick={() => applyTemplate(i, { categoryId: meta.categoryId, templateIndex: ti })}
+                        >
+                          Mẫu {ti + 1}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                      <input
+                        style={{ flex: 1 }}
+                        value={titles[i] || ''}
+                        onChange={(e) => setTitles((t) => ({ ...t, [i]: e.target.value }))}
+                        placeholder="Tiêu đề ngắn (~60 ký tự)..."
+                      />
+                      <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{(titles[i] || '').length} ký tự</span>
+                    </div>
                     <textarea
-                      rows={2}
+                      rows={3}
                       value={captions[i] || ''}
                       onChange={(e) => setCaptions((c) => ({ ...c, [i]: e.target.value }))}
                       placeholder="Caption + mã sản phẩm + hashtag TikTok..."

@@ -22,12 +22,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { db, DATA_DIR, updateSettings } from './db.js';
 import { chromePath } from './flow.js';
+import {
+  findBrowserPidByPort,
+  launchVisibleViaTaskScheduler,
+  activateWindowOnInteractiveDesktop,
+  recenterIfOffPrimary,
+  shouldRelaunchOnDesktop,
+  raiseWindowViaCdp,
+} from './winDesktop.js';
 import { parseShopeeOffer, pickOffer } from './shopeeOffer.js';
 
 export const AFFILIATE_ORIGIN = 'https://affiliate.shopee.vn';
+export const SHOPEE_PORT = 9335;
 const PROFILE_DIR = path.join(DATA_DIR, 'shopee-chrome');
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const BLOCK_CODE = '90309999';
@@ -43,6 +53,7 @@ const cache = new Map(); // itemId -> { at, result } (chỉ đệm khi đọc th
 let lastBlock = null; // { at, kind, status, errCode, pageUrl, summary }
 let queue = Promise.resolve(); // gọi tuần tự (1 trang, tránh đụng nhau)
 let loadedCookieHash = ''; // hash chuỗi cookie đã nạp vào Chrome riêng (RAM; bản bền ở settings)
+let ownBrowser = null; // kết nối CDP tới Chrome Shopee (cổng 9335)
 let ownCtx = null; // context Chrome riêng đang mở
 let ownPage = null;
 
@@ -59,7 +70,15 @@ function recordBlock({ kind, status = 0, errCode = null, pageUrl = '', summary =
 
 /** Trạng thái để hiện trên giao diện / chẩn đoán */
 export function affiliateStatus() {
-  return { blockedUntil: 0, lastBlock, cached: cache.size, hasCookie: !!normalizeCookie(db.settings?.shopeeAffiliateCookie), cookieLoaded: !!loadedHash(), browserOpen: !!ownCtx };
+  return {
+    blockedUntil: 0,
+    lastBlock,
+    cached: cache.size,
+    hasCookie: !!normalizeCookie(db.settings?.shopeeAffiliateCookie),
+    cookieLoaded: !!loadedHash(),
+    browserOpen: !!(ownBrowser?.isConnected?.()) || !!ownCtx,
+    port: SHOPEE_PORT,
+  };
 }
 export function clearOfferCache() {
   cache.clear();
@@ -67,12 +86,18 @@ export function clearOfferCache() {
   loadedCookieHash = '';
   if (db.settings?.shopeeAffiliateCookieLoadedHash) updateSettings({ shopeeAffiliateCookieLoadedHash: '' });
 }
-/** Đóng Chrome riêng (khi tắt server) */
+/** Ngắt kết nối CDP khi tắt server — GIỮ NGUYÊN cửa sổ Chrome Shopee của người dùng để không mất phiên đăng nhập */
 export async function closeAffiliateBrowser() {
+  const b = ownBrowser;
   const c = ownCtx;
+  ownBrowser = null;
   ownCtx = null;
   ownPage = null;
-  if (c) await c.close().catch(() => {});
+  if (b) {
+    await b.close().catch(() => {});
+  } else if (c) {
+    await c.close().catch(() => {});
+  }
 }
 
 // ── Cookie chủ web dán ───────────────────────────────────────────────────────
@@ -126,34 +151,101 @@ export async function ensureAffiliateSession(ctx, cookie, { force = false, atLog
   return true;
 }
 
-// ── Chrome riêng (thu nhỏ) ───────────────────────────────────────────────────
+// ── Chrome riêng (CDP cổng 9335 trên màn hình thật WinSta0\Default) ───────────
+
+async function isShopeePortRunning() {
+  if (process.env.SHOPEE_AFFILIATE_TAB === '0') return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${SHOPEE_PORT}/json/version`, { signal: AbortSignal.timeout(1200) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function launchShopeeChrome({ minimized = false, url = `${AFFILIATE_ORIGIN}/` } = {}) {
+  const exe = chromePath();
+  if (!exe) return false;
+  fs.mkdirSync(PROFILE_DIR, { recursive: true });
+  const args = [
+    `--remote-debugging-port=${SHOPEE_PORT}`,
+    `--user-data-dir=${PROFILE_DIR}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--lang=vi-VN',
+    '--window-size=1200,820',
+  ];
+  if (minimized) args.push('--start-minimized');
+  args.push(url || `${AFFILIATE_ORIGIN}/`);
+
+  const launchedViaTask = process.platform === 'win32'
+    && (await launchVisibleViaTaskScheduler(exe, args, 'WebVideoShopeeChrome'));
+  if (!launchedViaTask) {
+    const p = spawn(exe, args, { detached: true, stdio: 'ignore' });
+    p.unref();
+  }
+  for (let i = 0; i < 30 && !(await isShopeePortRunning()); i++) await sleep(400);
+  if (!(await isShopeePortRunning())) {
+    throw new Error('Không khởi động được Chrome Shopee (cổng 9335 không phản hồi — kiểm tra có cửa sổ Chrome nào đang giữ thư mục data/shopee-chrome không).');
+  }
+  return true;
+}
+
+async function shutdownShopeeChrome() {
+  const b = ownBrowser;
+  ownBrowser = null;
+  ownCtx = null;
+  ownPage = null;
+  try {
+    const conn = b?.isConnected?.()
+      ? b
+      : (await isShopeePortRunning())
+        ? await chromium.connectOverCDP(`http://127.0.0.1:${SHOPEE_PORT}`).catch(() => null)
+        : null;
+    const ctx = conn?.contexts?.()?.[0];
+    const p = ctx?.pages?.()?.[0];
+    if (ctx && p) {
+      const cdp = await ctx.newCDPSession(p).catch(() => null);
+      if (cdp) {
+        await cdp.send('Browser.close').catch(() => {});
+        await cdp.detach().catch(() => {});
+      }
+    }
+    await conn?.close?.().catch(() => {});
+  } catch {}
+  for (let i = 0; i < 40 && (await isShopeePortRunning()); i++) await sleep(125);
+}
 
 /**
- * Context Chrome riêng cho Shopee: profile data/shopee-chrome, cửa sổ thu nhỏ (--start-minimized), giữ sống giữa các lần gọi;
- * người dùng đóng cửa sổ thì lần sau mở lại. Headless bị Shopee chặn (verify/traffic) nên phải có giao diện. Trả null nếu không có
- * Chrome / Edge trên máy.
+ * Kết nối Chrome riêng cho Shopee qua CDP cổng 9335 (không gắn cờ --enable-automation, chạy thẳng trên WinSta0\Default).
  */
-async function affiliateContext({ minimized = true } = {}) {
-  if (ownCtx) return ownCtx;
-  const exe = chromePath();
-  if (!exe) return null;
-  fs.mkdirSync(PROFILE_DIR, { recursive: true });
-  const args = ['--window-size=900,600', '--no-first-run', '--no-default-browser-check'];
-  if (minimized) args.unshift('--start-minimized');
-  const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
-    executablePath: exe,
-    headless: false,
-    locale: 'vi-VN',
-    viewport: null,
-    args,
+async function affiliateContext({ minimized = true, url = `${AFFILIATE_ORIGIN}/` } = {}) {
+  if (ownBrowser?.isConnected?.() && ownCtx) return ownCtx;
+  if (!(await isShopeePortRunning())) {
+    const ok = await launchShopeeChrome({ minimized, url });
+    if (!ok) return null;
+  }
+  ownBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${SHOPEE_PORT}`);
+  ownBrowser.on('disconnected', () => {
+    ownBrowser = null;
+    ownCtx = null;
+    ownPage = null;
   });
-  ctx.on('close', () => {
-    if (ownCtx === ctx) {
-      ownCtx = null;
-      ownPage = null;
-    }
-  });
-  ownCtx = ctx;
+  ownCtx = ownBrowser.contexts()[0] || null;
+  return ownCtx;
+}
+
+/**
+ * Dùng chung Chrome context data/shopee-chrome cho bộ gom sản phẩm shop (shopeeShopCrawler.js)
+ * để không đụng khoá profile và không ảnh hưởng tới Chrome Flow.
+ */
+export async function getSharedShopeeContext({ minimized = true } = {}) {
+  const ctx = ownCtx || (await affiliateContext({ minimized }));
+  if (!ctx) return null;
+  const ck = normalizeCookie(db.settings?.shopeeAffiliateCookie);
+  if (ck && cookieHash(ck) !== loadedHash()) {
+    await ensureAffiliateSession(ctx, ck);
+  }
   return ctx;
 }
 
@@ -299,53 +391,118 @@ function classifyBlock(raw, fallbackMsg) {
   };
 }
 
+let showingPromise = null;
 /**
- * Mở cửa sổ Chrome Shopee (profile data/shopee-chrome) hiện lên màn hình để người dùng tự kiểm tra đăng nhập hoặc tự xác minh thủ công.
+ * Mở cửa sổ Chrome Shopee (hồ sơ data/shopee-chrome, cổng 9335) hiện lên màn hình chính WinSta0\Default
+ * để người dùng tự đăng nhập trực tiếp hoặc tự xác minh thủ công.
  */
 export async function showAffiliateBrowser() {
-  let ctx;
-  try {
-    ctx = ownCtx || (await affiliateContext({ minimized: false }));
-  } catch (e) {
-    return { ok: false, message: `${NO_LAUNCH_MSG} (${e.message})` };
-  }
-  if (!ctx) return { ok: false, message: NO_LAUNCH_MSG };
-  const ck = normalizeCookie(db.settings?.shopeeAffiliateCookie);
-  let page;
-  try {
-    if (ck && cookieHash(ck) !== loadedHash()) {
-      await ensureAffiliateSession(ctx, ck);
-      page = await affiliatePage(ctx, { reload: true });
-    } else {
-      page = await affiliatePage(ctx);
+  if (showingPromise) return showingPromise;
+  showingPromise = (async () => {
+    try {
+      const wasUp = await isShopeePortRunning();
+      if (!wasUp) {
+        const ctx = await affiliateContext({ minimized: false, url: `${AFFILIATE_ORIGIN}/` });
+        if (!ctx) return { ok: false, message: NO_LAUNCH_MSG };
+        const ck = normalizeCookie(db.settings?.shopeeAffiliateCookie);
+        const page = ck && cookieHash(ck) !== loadedHash()
+          ? (await ensureAffiliateSession(ctx, ck), await affiliatePage(ctx, { reload: true }))
+          : await affiliatePage(ctx);
+        await recenterIfOffPrimary(ctx, page);
+        await page.bringToFront?.().catch(() => {});
+        const pid = findBrowserPidByPort(SHOPEE_PORT);
+        if (pid) await activateWindowOnInteractiveDesktop(pid, 'WebVideoShopeeActivate').catch(() => {});
+        return {
+          ok: true,
+          launched: true,
+          url: page?.url() || `${AFFILIATE_ORIGIN}/`,
+          status: affiliateStatus(),
+          message: 'Đã mở cửa sổ Chrome Shopee trên màn hình chính — hãy đăng nhập affiliate.shopee.vn (hoặc xác minh nếu Shopee hỏi), sau đó bấm Thử kết nối.',
+        };
+      }
+
+      const ctx = await affiliateContext({ minimized: false });
+      if (!ctx) return { ok: false, message: NO_LAUNCH_MSG };
+      const ck = normalizeCookie(db.settings?.shopeeAffiliateCookie);
+      const page = ck && cookieHash(ck) !== loadedHash()
+        ? (await ensureAffiliateSession(ctx, ck), await affiliatePage(ctx, { reload: true }))
+        : await affiliatePage(ctx);
+      await page.bringToFront?.().catch(() => {});
+
+      if (process.platform === 'win32') {
+        const pid = findBrowserPidByPort(SHOPEE_PORT);
+        const act = pid ? await activateWindowOnInteractiveDesktop(pid, 'WebVideoShopeeActivate') : 'error';
+        if (act === 'activated') {
+          if (typeof ctx.newCDPSession === 'function') {
+            let cdp = null;
+            try {
+              cdp = await ctx.newCDPSession(page);
+              const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
+              if (bounds?.windowState === 'minimized') {
+                await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+                await activateWindowOnInteractiveDesktop(pid, 'WebVideoShopeeActivate').catch(() => {});
+              }
+            } catch {
+            } finally {
+              await cdp?.detach?.().catch(() => {});
+            }
+          }
+          return {
+            ok: true,
+            activated: true,
+            url: page?.url() || `${AFFILIATE_ORIGIN}/`,
+            status: affiliateStatus(),
+            message: 'Đã đưa cửa sổ Chrome Shopee lên màn hình chính — bạn có thể đăng nhập hoặc xác minh trực tiếp trong cửa sổ đó.',
+          };
+        }
+
+        if (shouldRelaunchOnDesktop(act)) {
+          console.warn('[Shopee Affiliate] Chrome Shopee đang kẹt trên desktop ẩn — đóng êm và mở lại trên màn hình chính WinSta0\\Default.');
+          const targetUrl = page?.url() && !/^about:blank/i.test(page.url()) ? page.url() : `${AFFILIATE_ORIGIN}/`;
+          await shutdownShopeeChrome();
+          const nctx = await affiliateContext({ minimized: false, url: targetUrl });
+          if (!nctx) return { ok: false, message: NO_LAUNCH_MSG };
+          const npage = await affiliatePage(nctx);
+          await recenterIfOffPrimary(nctx, npage);
+          await npage.bringToFront?.().catch(() => {});
+          const newPid = findBrowserPidByPort(SHOPEE_PORT);
+          if (newPid) await activateWindowOnInteractiveDesktop(newPid, 'WebVideoShopeeActivate').catch(() => {});
+          return {
+            ok: true,
+            relaunchedOnDesktop: true,
+            url: npage?.url() || targetUrl,
+            status: affiliateStatus(),
+            message: 'Đã chuyển cửa sổ Chrome Shopee ra màn hình chính — bạn có thể xem hoặc xác minh trực tiếp trong cửa sổ đó.',
+          };
+        }
+      }
+
+      await raiseWindowViaCdp(ctx, page);
+      return {
+        ok: true,
+        url: page?.url() || `${AFFILIATE_ORIGIN}/`,
+        status: affiliateStatus(),
+        message: 'Đã mở cửa sổ Chrome Shopee — bạn có thể xem trạng thái đăng nhập hoặc tự xác minh trực tiếp trong cửa sổ đó.',
+      };
+    } catch (e) {
+      return { ok: false, message: `Không mở được cửa sổ Chrome Shopee (${e.message}).` };
     }
-    if (typeof ctx.newCDPSession === 'function') {
-      try {
-        const cdp = await ctx.newCDPSession(page);
-        const { windowId } = await cdp.send('Browser.getWindowForTarget');
-        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-        await cdp.detach().catch(() => {});
-      } catch {}
-    }
-    if (typeof page.bringToFront === 'function') await page.bringToFront().catch(() => {});
-  } catch (e) {
-    return { ok: false, message: `Không mở được cửa sổ Chrome Shopee (${e.message}).` };
-  }
-  return {
-    ok: true,
-    url: page.url(),
-    status: affiliateStatus(),
-    message: 'Đã mở cửa sổ Chrome Shopee — bạn có thể xem trạng thái đăng nhập hoặc tự xác minh trực tiếp trong cửa sổ đó.',
-  };
+  })().finally(() => {
+    showingPromise = null;
+  });
+  return showingPromise;
 }
 
 /**
- * Gọi offer/product trong Chrome riêng. cookie = chuỗi trong Cài đặt (hoặc chuỗi đang gõ khi bấm Thử); forceCookie = nạp lại
- * dù không đổi; context = context giả (test). Trả { ok:true, offer, raw } | { ok:false, reason, message }.
+ * Gọi offer/product trong Chrome riêng. cookie = chuỗi trong Cài đặt (nếu trống mà Chrome Shopee đang mở sẵn thì dùng luôn phiên trong Chrome);
+ * forceCookie = nạp lại dù không đổi; context = context giả (test). Trả { ok:true, offer, raw } | { ok:false, reason, message }.
  */
-async function callOffer(itemId, { cookie = '', forceCookie = false, context = null } = {}) {
+async function callOffer(itemId, { cookie = '', forceCookie = false, context = null, allowNoCookie = false } = {}) {
   const ck = normalizeCookie(cookie);
-  if (!ck) return { ok: false, reason: 'noCookie', message: NO_COOKIE_MSG };
+  const portUp = !context ? await isShopeePortRunning() : false;
+  if (!ck && !portUp && !(allowNoCookie && context)) {
+    return { ok: false, reason: 'noCookie', message: NO_COOKIE_MSG };
+  }
   let ctx;
   try {
     ctx = context || (await affiliateContext());
@@ -355,14 +512,18 @@ async function callOffer(itemId, { cookie = '', forceCookie = false, context = n
   if (!ctx) return { ok: false, reason: 'noChrome', message: NO_LAUNCH_MSG };
   let page;
   try {
-    // Cookie đã nạp trước đó (kể cả trước khi server khởi động lại) và trang vẫn đăng nhập → dùng luôn phiên trong Chrome riêng;
-    // chỉ nạp (lại) cookie khi cookie mới / bấm Thử / trang bị đẩy ra đăng nhập
-    const fresh = forceCookie || cookieHash(ck) !== loadedHash();
-    page = fresh ? null : await affiliatePage(ctx);
-    const atLogin = !!page && isLoginUrl(page.url());
-    if (fresh || atLogin) {
-      await ensureAffiliateSession(ctx, ck, { force: forceCookie, atLogin });
-      page = await affiliatePage(ctx, { reload: true });
+    if (ck) {
+      // Cookie đã nạp trước đó (kể cả trước khi server khởi động lại) và trang vẫn đăng nhập → dùng luôn phiên trong Chrome riêng;
+      // chỉ nạp (lại) cookie khi cookie mới / bấm Thử / trang bị đẩy ra đăng nhập
+      const fresh = forceCookie || cookieHash(ck) !== loadedHash();
+      page = fresh ? null : await affiliatePage(ctx);
+      const atLogin = !!page && isLoginUrl(page.url());
+      if (fresh || atLogin) {
+        await ensureAffiliateSession(ctx, ck, { force: forceCookie, atLogin });
+        page = await affiliatePage(ctx, { reload: true });
+      }
+    } else {
+      page = await affiliatePage(ctx);
     }
   } catch (e) {
     return { ok: false, reason: 'error', message: `Không mở được affiliate.shopee.vn trong Chrome riêng (${e.message}).` };
@@ -408,20 +569,24 @@ export async function fetchShopeeOffer(itemId, { force = false, tab = process.en
 }
 
 /**
- * Nút "Thử cookie" trong Cài đặt: nạp cookie đang gõ vào Chrome riêng (mở nếu cần), gọi offer/product cho 1 sản phẩm mẫu
- * → { ok, name, priceVnd, commissionVnd, message }. Không dùng bộ nhớ đệm.
+ * Nút "Thử kết nối / cookie" trong Cài đặt:
+ * - Nếu người dùng gõ cookie: nạp cookie đó vào Chrome Shopee (9335) rồi gọi offer/product mẫu.
+ * - Nếu ô cookie trống mà Chrome Shopee (9335) đang mở / đã đăng nhập trực tiếp: gọi thẳng bằng phiên trong Chrome đó.
  */
 export const SAMPLE_ITEM_ID = '27801446579'; // Bảng phấn tạo khối JUDYDOLL — item chủ web gửi 22/11/2026
-export async function testAffiliateCookie(cookie, { itemId = SAMPLE_ITEM_ID, context = null } = {}) {
+export async function testAffiliateCookie(cookie = '', { itemId = SAMPLE_ITEM_ID, context = null } = {}) {
   const ck = normalizeCookie(cookie);
-  if (!ck) return { ok: false, reason: 'error', message: 'Chưa dán cookie (cần chuỗi dạng "SPC_EC=…; SPC_U=…; …").' };
+  const portUp = !context ? await isShopeePortRunning() : false;
+  if (!ck && !context && !portUp) {
+    return { ok: false, reason: 'error', message: 'Chưa dán cookie và Chrome Shopee chưa mở — bấm "🪟 Mở Chrome Shopee" để tự đăng nhập trực tiếp, hoặc dán chuỗi Cookie rồi thử lại.' };
+  }
   const id = /^\d{1,20}$/.test(String(itemId || '')) ? String(itemId) : SAMPLE_ITEM_ID;
-  const job = queue.then(() => callOffer(id, { cookie: ck, forceCookie: true, context })).catch((e) => ({ ok: false, reason: 'error', message: e.message }));
+  const job = queue.then(() => callOffer(id, { cookie: ck, forceCookie: !!ck, context, allowNoCookie: true })).catch((e) => ({ ok: false, reason: 'error', message: e.message }));
   queue = job.then(() => {}, () => {});
   const r = await job;
-  if (!r.ok && r.reason === 'notFound') return { ok: false, reason: 'notFound', message: `Cookie hợp lệ (Shopee đã trả lời) nhưng sản phẩm ${id} không có ưu đãi Affiliate — thử với item_id của sản phẩm khác.` };
+  if (!r.ok && r.reason === 'notFound') return { ok: false, reason: 'notFound', message: `Kết nối hợp lệ (Shopee đã trả lời) nhưng sản phẩm ${id} không có ưu đãi Affiliate — thử với item_id của sản phẩm khác.` };
   if (!r.ok) return { ok: false, reason: r.reason, message: r.message };
   const o = r.offer;
   cache.set(id, { at: Date.now(), result: r });
-  return { ok: true, name: o.name, priceVnd: o.priceVnd, commissionVnd: o.commissionVnd, confidence: o.confidence, message: `Cookie dùng được: ${o.name || `item ${id}`} — hoa hồng ${o.commissionVnd != null ? o.commissionVnd.toLocaleString('vi-VN') + 'đ' : 'không đọc được'}.` };
+  return { ok: true, name: o.name, priceVnd: o.priceVnd, commissionVnd: o.commissionVnd, confidence: o.confidence, message: `${ck ? 'Cookie dùng được' : 'Kết nối Shopee dùng được'}: ${o.name || `item ${id}`} — hoa hồng ${o.commissionVnd != null ? o.commissionVnd.toLocaleString('vi-VN') + 'đ' : 'không đọc được'}.` };
 }

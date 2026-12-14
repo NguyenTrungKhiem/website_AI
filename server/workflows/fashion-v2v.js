@@ -1,6 +1,6 @@
 // Quy trình "Fashion V2V": không tạo bối cảnh — bối cảnh là ảnh người dùng chọn sẵn.
 // Người dùng chọn: ảnh khuôn mặt, ảnh sản phẩm, ảnh bối cảnh. Web tự tạo "ảnh 1" = bảng vóc dáng toàn thân 16:9
-// (turnaround: trước / nghiêng / sau) của nhân vật mặc sản phẩm (Nano Banana, 0 credit), dừng cho người dùng duyệt,
+// (turnaround: trước / nghiêng / sau) của nhân vật mặc sản phẩm (Nano Banana 3, 0 credit), dừng cho người dùng duyệt,
 // rồi mỗi đoạn tạo 1 lần video với nguyên liệu theo thứ tự cố định:
 //   ảnh 1 vóc dáng 16:9 → ảnh 2 khuôn mặt → ảnh 3 sản phẩm → ảnh 4 bối cảnh → video gốc.
 // Cuối cùng ghép các đoạn + chèn âm thanh gốc. Prompt mẫu do người dùng đưa; {inputs} điền tự động.
@@ -49,7 +49,7 @@ export default {
     {
       id: 'turnaround',
       label: 'Tạo ảnh vóc dáng 16:9',
-      // Ảnh = Nano Banana (0 credit), ép 16:9; nguyên liệu: ảnh mặt → ảnh sản phẩm. Kết quả lưu thành ảnh model
+      // Ảnh = Nano Banana 3 (0 credit), ép 16:9; nguyên liệu: ảnh mặt → ảnh sản phẩm. Kết quả lưu thành ảnh model
       // (có flowTitle để bước video dùng lại ngay trên Flow). Tạo lại -> runner.syncRun cập nhật và làm lại video.
       async run(ctx) {
         const face = ctx.assetPath(ctx.inputs.face);
