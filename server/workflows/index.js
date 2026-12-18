@@ -4,6 +4,8 @@ import thayTrangPhuc from './thay-trang-phuc.js';
 import hatNhep from './hat-nhep.js';
 import anhModel from './anh-model.js';
 import anhModelNam from './anh-model-nam.js';
+import fbConceptNu from './fb-concept-nu.js';
+import fbConceptNam from './fb-concept-nam.js';
 import fashionV2v from './fashion-v2v.js';
 import videoThoiTrang from './video-thoi-trang.js';
 import videoThoiTrangKhongVoice from './video-thoi-trang-khong-voice.js';
@@ -24,6 +26,8 @@ export const WORKFLOWS = {
   [fashionV2v.id]: fashionV2v,
   [anhModel.id]: anhModel,
   [anhModelNam.id]: anhModelNam,
+  [fbConceptNu.id]: fbConceptNu,
+  [fbConceptNam.id]: fbConceptNam,
 };
 
 // Mô tả gửi cho giao diện (không gồm hàm run)
@@ -57,6 +61,8 @@ export const listWorkflows = () =>
       outfitSets: w.outfitSets || null,
       // Khối Bộ trang phục (Ảnh model mặc đồ Nữ/Nam): { key, gender, slots, stylePresets }
       modelOutfits: w.modelOutfits || null,
+      // Chế độ Sao chép Concept Facebook (tách riêng Nữ / Nam): { gender }
+      fbConceptMode: w.fbConceptMode || null,
       runLabel: w.runLabel || null, // chữ trên nút chạy (mặc định "▶ Chạy <tên quy trình>")
       inputs: w.inputs, // input có multiple: true -> chọn nhiều ảnh (mảng id); max = số ảnh tối đa
       perClipInputs: w.perClipInputs || [], // ảnh riêng cho từng đoạn (vd. trang phục của đoạn đó)

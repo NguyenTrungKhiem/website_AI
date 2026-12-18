@@ -55,10 +55,25 @@ function findNextPendingIndex(items = [], currentIdx = -1) {
   return -1;
 }
 
-const EXT_PATH = 'c:\\Work\\web-video\\extensions\\shopee-picker';
+const EXT_PATH = 'd:\\work\\website_ai\\extensions\\shopee-picker';
 const fmtVnd = (n) => (n != null && n !== '' ? `${Number(n).toLocaleString('vi-VN')}đ` : '—');
 
-export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], state, refresh, inputs, setInputs, modelOutfits = [], autoSetup, onRefreshAuto, onStartRun }) {
+export default function ShopBatchPanel({
+  wfId,
+  gender = 'female',
+  slots = [],
+  state,
+  refresh,
+  inputs,
+  setInputs,
+  modelOutfits = [],
+  autoSetup,
+  onRefreshAuto,
+  onStartRun,
+  isFbConcept = false,
+  fbOutfitMode = 'single',
+  onChangeFbOutfitMode = null,
+}) {
   const cmdKey = `wv_shop_cmd_${wfId}`;
   const autoRunKey = `wv_shop_autorun_${wfId}`;
   const [cmd, setCmd] = useState(() => {
@@ -72,7 +87,10 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
       return true;
     }
   });
-  const [count, setCount] = useState(5);
+  const [count, setCount] = useState(() => (isFbConcept && fbOutfitMode === 'single' ? 1 : 5));
+  useEffect(() => {
+    setCount(isFbConcept && fbOutfitMode === 'single' ? 1 : 5);
+  }, [wfId, isFbConcept, fbOutfitMode]);
   const [notice, setNotice] = useState(null);
   const [extractCtx, setExtractCtx] = useState(null); // { batch, item, images, startIdx, product }
   const [wizard, setWizard] = useState(null); // { batchId, index }
@@ -120,8 +138,8 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
   };
 
   const batches = useMemo(
-    () => (state.shopBatches || []).filter((b) => b.workflowId === wfId),
-    [state.shopBatches, wfId],
+    () => (state.shopBatches || []).filter((b) => (b.gender ? b.gender === gender : b.workflowId === wfId)),
+    [state.shopBatches, wfId, gender],
   );
   const chips = QUICK_CHIPS[gender] || QUICK_CHIPS.female;
   const assetById = (id) => (id ? state.assets.find((a) => a.id === id) : null);
@@ -141,7 +159,7 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
       const raw = cmd.trim();
       if (!raw) throw new Error('Nhập link shop Shopee (vd: https://shopee.vn/shop/89827530 /aodai)');
       const normalizedCmd = raw.startsWith('/shop') || raw.startsWith('shop ') ? raw : `/shop ${raw}`;
-      const res = await api.prepareShopBatch({ command: normalizedCmd, gender, count });
+      const res = await api.prepareShopBatch({ command: normalizedCmd, gender, count, workflowId: wfId });
       if (!res?.ok) {
         setNotice({ ok: false, reason: res?.reason || 'error', message: res?.message || 'Link shop Shopee không hợp lệ.' });
         return;
@@ -158,7 +176,7 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
     run(async () => {
       setNotice(null);
       if (!linksText.trim()) throw new Error('Dán ít nhất 1 link sản phẩm Shopee (mỗi dòng 1 link).');
-      const res = await api.importShopBatchLinks({ linksText, gender, count });
+      const res = await api.importShopBatchLinks({ linksText, gender, count, workflowId: wfId });
       if (!res?.ok) {
         setNotice({ ok: false, message: res?.message || 'Không nhập được sản phẩm từ các link đã dán.' });
         return;
@@ -277,6 +295,7 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
         gender: batch.gender || gender,
         slot: batch.targetSlot || '',
         count: need,
+        workflowId: wfId,
         targetBatchId: batch.id,
         replaceItemIds: ids,
       });
@@ -303,6 +322,7 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
         gender: batch.gender || gender,
         slot: batch.targetSlot,
         count: Math.max(1, skippedIds.length || 5),
+        workflowId: wfId,
         targetBatchId: batch.id,
         replaceItemIds: skippedIds,
       });
@@ -333,23 +353,47 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
     } catch {}
 
     const kolId = freshSetup?.kol?.assetId || batch.modelAssetId || inputs.model || '';
-    const rotatedBgs = freshSetup?.backgrounds?.ids?.length
-      ? freshSetup.backgrounds.ids.slice(0, cleanedItems.length)
-      : (batch.backgroundIds || inputs.backgrounds || []).slice(0, cleanedItems.length);
+    const rotatedBgs = !isFbConcept
+      ? (freshSetup?.backgrounds?.ids?.length
+          ? freshSetup.backgrounds.ids.slice(0, cleanedItems.length)
+          : (batch.backgroundIds || inputs.backgrounds || []).slice(0, cleanedItems.length))
+      : [];
     const outfitsPayload = cleanedItems.map((it) => ({
       ...emptyModelOutfit(),
       items: { [it.slot || batch.targetSlot || (gender === 'male' ? 'top' : 'dress')]: it.cleanedAssetId },
     }));
 
+    const autoSwitchMulti = isFbConcept && outfitsPayload.length > 1 && fbOutfitMode !== 'multi';
+    if (autoSwitchMulti) {
+      onChangeFbOutfitMode?.('multi');
+    }
+
     const nextInputs = {
       ...(inputs || {}),
       ...(kolId ? { model: kolId } : {}),
-      ...(rotatedBgs.length ? { backgrounds: rotatedBgs } : {}),
+      ...(!isFbConcept && rotatedBgs.length ? { backgrounds: rotatedBgs } : {}),
+      ...(isFbConcept && outfitsPayload.length > 1 ? { fbOutfitMode: 'multi' } : {}),
       modelOutfits: outfitsPayload,
     };
     setInputs(nextInputs);
 
     if (triggerRun && (autoRunFlow || forceRun) && onStartRun) {
+      if (isFbConcept) {
+        if (!kolId || !nextInputs.fbConceptId) {
+          setNotice({
+            ok: false,
+            message: `✓ Đã nạp xong ${cleanedItems.length} trang phục sạch! Thiếu ${!kolId ? 'ảnh Model (KOL)' : 'Concept FB (hãy chọn 1 thẻ Concept phía trên)'} nên chưa tự chạy Flow — chọn bổ sung rồi bấm ▶ Chạy.`,
+          });
+          return false;
+        }
+        await onStartRun(nextInputs);
+        setNotice({
+          ok: true,
+          message: `🚀 Đã chọn xong ${cleanedItems.length} trang phục sạch${outfitsPayload.length > 1 ? ' (chế độ Nhiều bộ đồ)' : ''} — đã tự gắn KOL + Concept FB và kích hoạt chạy Google Flow!`,
+        });
+        return true;
+      }
+
       if (!kolId || !rotatedBgs.length) {
         setNotice({
           ok: false,
@@ -368,7 +412,9 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
 
     setNotice({
       ok: true,
-      message: `✓ Đã nạp KOL + ${cleanedItems.length} trang phục sạch + ${rotatedBgs.length} bối cảnh xoay vòng vào form bên dưới.`,
+      message: isFbConcept
+        ? `✓ Đã nạp KOL + ${cleanedItems.length} trang phục sạch${outfitsPayload.length > 1 ? ' (đã bật chế độ Nhiều bộ đồ)' : ' vào Bộ #1'} cho Concept FB bên dưới.`
+        : `✓ Đã nạp KOL + ${cleanedItems.length} trang phục sạch + ${rotatedBgs.length} bối cảnh xoay vòng vào form bên dưới.`,
     });
     return true;
   };
@@ -387,7 +433,7 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
         const kolId = autoSetup?.kol?.assetId || batch.modelAssetId;
         if (kolId && state.assets.some((a) => a.id === kolId)) next.model = kolId;
       }
-      if ((isNewBatchSwitch || !Array.isArray(next.backgrounds) || !next.backgrounds.length) && (autoSetup?.backgrounds?.ids?.length || batch.backgroundIds?.length)) {
+      if (!isFbConcept && (isNewBatchSwitch || !Array.isArray(next.backgrounds) || !next.backgrounds.length) && (autoSetup?.backgrounds?.ids?.length || batch.backgroundIds?.length)) {
         next.backgrounds = (autoSetup?.backgrounds?.ids?.length ? autoSetup.backgrounds.ids : batch.backgroundIds).slice();
       }
 
@@ -405,6 +451,10 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
         list.push({ ...emptyModelOutfit(), items: { [slotKey]: cleanedAssetId } });
       }
       next.modelOutfits = list;
+      if (isFbConcept && list.length > 1 && fbOutfitMode !== 'multi') {
+        next.fbOutfitMode = 'multi';
+        setTimeout(() => onChangeFbOutfitMode?.('multi'), 0);
+      }
       return next;
     });
   };
@@ -639,7 +689,7 @@ export default function ShopBatchPanel({ wfId, gender = 'female', slots = [], st
                 {batch.skippedDuplicateCount > 0 && (
                   <span className="badge gray">Đã lọc {batch.skippedDuplicateCount} mẫu trùng ID</span>
                 )}
-                {batch.backgroundRange && (
+                {!isFbConcept && batch.backgroundRange && (
                   <span className="badge purple">Bối cảnh xoay vòng: {batch.backgroundRange}</span>
                 )}
               </div>

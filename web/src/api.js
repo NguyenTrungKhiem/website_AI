@@ -158,6 +158,14 @@ export const api = {
   lookFromFlow: (wfId, body) => req('POST', `/api/workflows/${wfId}/look-from-flow`, body),
   // AI làm sạch ảnh mặt sau :id (frontId = ảnh mặt trước của món đó, nếu có) -> job ảnh Flow, kết quả là ảnh mặt sau mới
   cleanBackAsset: (id, frontId, prompt) => req('POST', `/api/assets/${id}/clean-back`, { frontId: frontId || undefined, prompt }),
+  // Kho Concept Facebook (tách biệt Nam / Nữ)
+  fbStatus: () => req('GET', '/api/fb/status'),
+  fbOpen: (url = '') => req('POST', '/api/fb/open', url ? { url } : {}),
+  fbConcepts: (gender = '') => req('GET', gender ? `/api/fb-concepts?gender=${encodeURIComponent(gender)}` : '/api/fb-concepts'),
+  importFbConcepts: (body) => req('POST', '/api/fb-concepts/import', body),
+  updateFbConcept: (id, patch) => req('PATCH', `/api/fb-concepts/${id}`, patch),
+  reanalyzeFbConcept: (id, body = {}) => req('POST', `/api/fb-concepts/${id}/reanalyze`, body),
+  deleteFbConcept: (id) => req('DELETE', `/api/fb-concepts/${id}`),
   analyzeFashionGarment: (body) => req('POST', '/api/fashion/analyze-and-prompt', body),
   // Tự động chọn KOL + Xoay vòng bối cảnh + Gom sản phẩm bán chạy từ Shop Shopee
   lookbookAutoSetup: (workflowId, count = 5) =>

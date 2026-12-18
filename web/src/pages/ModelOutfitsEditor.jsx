@@ -85,7 +85,7 @@ function summarizeOutfit(gender, items, slots, assets) {
   };
 }
 
-export default function ModelOutfitsEditor({ config, value, onChange, state, refresh }) {
+export default function ModelOutfitsEditor({ config, value, onChange, state, refresh, singleModeSlideCount = 0 }) {
   const gender = config?.gender === 'male' ? 'male' : 'female';
   const slots = config?.slots || [];
   const outfits = Array.isArray(value) && value.length ? value : [emptyModelOutfit()];
@@ -222,29 +222,41 @@ export default function ModelOutfitsEditor({ config, value, onChange, state, ref
       <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
         <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <b>
-            👗 Danh sách Bộ trang phục ({outfits.length} bộ
-            {outfits.length >= 2 ? ` · ≈ ${slideCount} bài TikTok 5 slide` : ''})
+            {singleModeSlideCount > 0
+              ? `👗 Bộ trang phục áp dụng cho toàn bộ ${singleModeSlideCount} dáng của Concept FB`
+              : (
+                <>
+                  👗 Danh sách Bộ trang phục ({outfits.length} bộ
+                  {outfits.length >= 2 ? ` · ≈ ${slideCount} bài TikTok 5 slide` : ''})
+                </>
+              )}
           </b>
-          <button type="button" className="small-btn primary" onClick={addOutfit}>➕ Thêm 1 bộ</button>
-          <button
-            type="button"
-            className={'small-btn' + (bulkOpen ? ' on' : '')}
-            onClick={() => { setBulkOpen((v) => !v); setMatrixOpen(false); }}
-            title="Chọn hàng loạt 10–20 ảnh đầm / đồ bộ / áo rồi tách thành từng Bộ ngay lập tức"
-          >
-            ⚡ Nhập nhanh hàng loạt
-          </button>
-          <button
-            type="button"
-            className={'small-btn' + (matrixOpen ? ' on' : '')}
-            onClick={() => { setMatrixOpen((v) => !v); setBulkOpen(false); }}
-            title="Chọn nhiều Áo × Quần/Váy × Áo khoác để tự sinh toàn bộ tổ hợp phối đồ không trùng"
-          >
-            🧬 Tự phối Mix & Match
-          </button>
+          {singleModeSlideCount === 0 && (
+            <>
+              <button type="button" className="small-btn primary" onClick={addOutfit}>➕ Thêm 1 bộ</button>
+              <button
+                type="button"
+                className={'small-btn' + (bulkOpen ? ' on' : '')}
+                onClick={() => { setBulkOpen((v) => !v); setMatrixOpen(false); }}
+                title="Chọn hàng loạt 10–20 ảnh đầm / đồ bộ / áo rồi tách thành từng Bộ ngay lập tức"
+              >
+                ⚡ Nhập nhanh hàng loạt
+              </button>
+              <button
+                type="button"
+                className={'small-btn' + (matrixOpen ? ' on' : '')}
+                onClick={() => { setMatrixOpen((v) => !v); setBulkOpen(false); }}
+                title="Chọn nhiều Áo × Quần/Váy × Áo khoác để tự sinh toàn bộ tổ hợp phối đồ không trùng"
+              >
+                🧬 Tự phối Mix & Match
+              </button>
+            </>
+          )}
         </div>
         <small className="muted">
-          Mỗi Bộ ra 1 ảnh 2K (0 credit). Nhập thiếu món AI tự phối phần còn thiếu <b>(KHÔNG tự thêm áo khoác)</b> · Giày{gender === 'female' ? ' & Túi' : ''} AI tự phối hợp bộ.
+          {singleModeSlideCount > 0
+            ? `Bộ đồ này sẽ được giữ nguyên thiết kế để ghép qua đủ ${singleModeSlideCount} góc chụp/tư thế · Giày${gender === 'female' ? ' & Túi' : ''} AI tự phối hợp bộ.`
+            : <>Mỗi Bộ ra 1 ảnh 2K (0 credit). Nhập thiếu món AI tự phối phần còn thiếu <b>(KHÔNG tự thêm áo khoác)</b> · Giày{gender === 'female' ? ' & Túi' : ''} AI tự phối hợp bộ.</>}
         </small>
       </div>
 

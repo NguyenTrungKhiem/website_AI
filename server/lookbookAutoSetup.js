@@ -238,7 +238,7 @@ export function resetBackgroundCursor(workflowId = 'anh-model', cursor = 0) {
 }
 
 export function getLookbookAutoSetup(workflowId = 'anh-model', count = 5) {
-  const gender = workflowId === 'anh-model-nam' ? 'male' : 'female';
+  const gender = (workflowId === 'anh-model-nam' || workflowId === 'fb-concept-nam') ? 'male' : 'female';
   const kol = resolveDefaultKol(gender);
   const backgrounds = pickNextBackgrounds(workflowId, count, { commit: false });
   return {

@@ -231,10 +231,25 @@ export function parseShopIdentifier(urlStr) {
   }
 }
 
+const VALID_SHOP_WORKFLOWS = new Set(['anh-model', 'anh-model-nam', 'fb-concept-nu', 'fb-concept-nam']);
+const isFbConceptWorkflow = (wfId) => wfId === 'fb-concept-nu' || wfId === 'fb-concept-nam';
+
+function resolveTargetWorkflowId(reqWorkflowId, resolvedGender, fallbackWorkflowId = '') {
+  const cand = VALID_SHOP_WORKFLOWS.has(reqWorkflowId)
+    ? reqWorkflowId
+    : VALID_SHOP_WORKFLOWS.has(fallbackWorkflowId)
+      ? fallbackWorkflowId
+      : '';
+  if (cand && cand.startsWith('fb-concept')) {
+    return resolvedGender === 'male' ? 'fb-concept-nam' : 'fb-concept-nu';
+  }
+  return resolvedGender === 'male' ? 'anh-model-nam' : 'anh-model';
+}
+
 /**
  * Chuẩn hoá tham số đầu vào từ lệnh `/shop ...` hoặc các field riêng lẻ.
  */
-export function resolveShopRequestArgs({ command = '', shopUrl = '', keyword = '', gender = null, slot = '', count = null } = {}) {
+export function resolveShopRequestArgs({ command = '', shopUrl = '', keyword = '', gender = null, slot = '', count = null, workflowId: reqWorkflowId = '' } = {}) {
   const defaultGender = gender === 'male' ? 'male' : 'female';
   const parsed = command ? parseShopCommand(command, { defaultGender, defaultCount: count || 5 }) : null;
   const resolvedShopUrl = String(shopUrl || parsed?.shopUrl || '').trim();
@@ -251,7 +266,7 @@ export function resolveShopRequestArgs({ command = '', shopUrl = '', keyword = '
   const resolvedSlot = String(
     parsed?.hasExplicitSlot ? parsed.slot : (slot || parsed?.slot || (resolvedGender === 'male' ? 'top' : 'dress')),
   ).trim();
-  const workflowId = resolvedGender === 'male' ? 'anh-model-nam' : 'anh-model';
+  const workflowId = resolveTargetWorkflowId(reqWorkflowId, resolvedGender);
   return { resolvedShopUrl, resolvedGender, resolvedKeyword, resolvedCount, resolvedSlot, workflowId };
 }
 
@@ -586,7 +601,9 @@ function persistShopBatch({
   source = 'playwright',
 }) {
   const kol = resolveDefaultKol(gender);
-  const bgPlan = pickNextBackgrounds(workflowId, items.length, { commit: false });
+  const bgPlan = isFbConceptWorkflow(workflowId)
+    ? { ids: [], total: 0, startNumber: 0, endNumber: 0 }
+    : pickNextBackgrounds(workflowId, items.length, { commit: false });
 
   const batch = {
     id: 'sb_' + newId(),
@@ -645,6 +662,7 @@ export async function createShopBatch({
   gender = null,
   slot = '',
   count = null,
+  workflowId: reqWorkflowId = '',
   crawler = crawlShopBestSellers,
   fetcher = fetchProduct,
   context = null,
@@ -656,7 +674,7 @@ export async function createShopBatch({
     resolvedCount,
     resolvedSlot,
     workflowId,
-  } = resolveShopRequestArgs({ command, shopUrl, keyword, gender, slot, count });
+  } = resolveShopRequestArgs({ command, shopUrl, keyword, gender, slot, count, workflowId: reqWorkflowId });
 
   if (!resolvedShopUrl) {
     return { ok: false, reason: 'error', message: 'Thiếu link shop Shopee (vd: /shop https://shopee.vn/ten_shop /aodai).' };
@@ -837,6 +855,7 @@ export function createShopBatchFromItems({
   gender = null,
   slot = '',
   count = null,
+  workflowId: reqWorkflowId = '',
   rawCommand = '',
   source = 'chrome_extension',
   allowDuplicate = false,
@@ -877,7 +896,7 @@ export function createShopBatchFromItems({
     || parsedShop?.username
     || (resolvedShopId ? `Shop #${resolvedShopId}` : (source === 'chrome_extension_manual' ? 'Chọn thủ công Shopee' : 'Shop Shopee')),
   ).trim();
-  const workflowId = targetBatch?.workflowId || (resolvedGender === 'male' ? 'anh-model-nam' : 'anh-model');
+  const workflowId = resolveTargetWorkflowId(reqWorkflowId, resolvedGender, targetBatch?.workflowId || pending.workflowId || '');
 
   const normalized = normalizeIncomingPickerItems(items, resolvedShopId);
   if (!normalized.length) {
@@ -985,7 +1004,9 @@ export function createShopBatchFromItems({
     );
 
     const activeCount = (targetBatch.items || []).filter((it) => it.status !== 'skipped').length;
-    const bgPlan = pickNextBackgrounds(targetBatch.workflowId, Math.max(1, activeCount), { commit: false });
+    const bgPlan = isFbConceptWorkflow(targetBatch.workflowId)
+      ? { ids: [], total: 0, startNumber: 0, endNumber: 0 }
+      : pickNextBackgrounds(targetBatch.workflowId, Math.max(1, activeCount), { commit: false });
     targetBatch.backgroundIds = bgPlan.ids;
     targetBatch.backgroundRange = bgPlan.total ? `#${bgPlan.startNumber}–#${bgPlan.endNumber}/${bgPlan.total}` : '';
     targetBatch.skippedDuplicateCount = picked.skippedDuplicateCount;
@@ -1064,6 +1085,7 @@ export async function createShopBatchFromLinks({
   gender = null,
   slot = '',
   count = null,
+  workflowId = '',
   targetBatchId = null,
   replaceItemIds = null,
 } = {}) {
@@ -1110,6 +1132,7 @@ export async function createShopBatchFromLinks({
     gender,
     slot,
     count: count ?? items.length,
+    workflowId,
     source: 'links_paste',
     targetBatchId,
     replaceItemIds,
@@ -1276,6 +1299,7 @@ export async function replaceShopBatchItem(batchId, itemId, { crawler = crawlSho
       gender: batch.gender,
       slot: old?.slot || batch.targetSlot,
       count: 1,
+      workflowId: batch.workflowId,
     });
     const resolvedPrep = prep.ok
       ? prep

@@ -320,7 +320,7 @@ async function selectModelAndThinking(page, modelName, thinkingLevel, onProgress
       const inSidebar = (await b.evaluate((el, sb) => Boolean(el.closest?.(sb)), SIDEBAR_ANCESTOR_SEL).catch(() => false)) === true;
       if (inSidebar) continue;
       const t = (await b.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-      if (/^(gemini\s*)?(2\.|3\.|neon|pro|thinking|flash|fast|nhanh|tư duy)/i.test(t) && t.length < 40) {
+      if (/^(gemini\s*)?(2\.|3\.|4\.|4\b|neon|carbon|hydrogen|pro|thinking|flash|fast|nhanh|tư duy|cao|trung bình)/i.test(t) && t.length < 48) {
         btn = b;
         break;
       }
@@ -386,14 +386,27 @@ async function selectModelAndThinking(page, modelName, thinkingLevel, onProgress
   return { selectedModel: picked || currentLabel };
 }
 
-async function uploadAudioToGemini(page, filePath, onProgress) {
-  if (!filePath) return;
-  if (!fs.existsSync(filePath)) throw new Error(`Không tìm thấy file âm thanh để gửi Gemini: ${filePath}`);
-  onProgress?.(`Đang tải file nhạc ${path.basename(filePath)} lên Gemini Web…`);
+const IMAGE_FILE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+
+/**
+ * Đính kèm 1 hoặc nhiều file (ảnh JPG/PNG/WEBP hoặc file nhạc MP3/WAV) lên khung chat Gemini Web.
+ */
+async function uploadFilesToGemini(page, filePaths, onProgress) {
+  const paths = (Array.isArray(filePaths) ? filePaths : [filePaths]).map((p) => String(p || '').trim()).filter(Boolean);
+  if (!paths.length) return;
+  for (const p of paths) {
+    if (!fs.existsSync(p)) throw new Error(`Không tìm thấy file để gửi Gemini: ${p}`);
+  }
+
+  const isImageUpload = paths.some((p) => IMAGE_FILE_RE.test(p));
+  const labelDesc = paths.length > 1
+    ? `${paths.length} ảnh mẫu (${paths.map((p) => path.basename(p)).slice(0, 2).join(', ')}…)`
+    : (isImageUpload ? `ảnh ${path.basename(paths[0])}` : `file nhạc ${path.basename(paths[0])}`);
+  onProgress?.(`Đang tải ${labelDesc} lên Gemini Web…`);
 
   const uploadBtnSels = [
-    '[data-test-id="upload-file-button"], input-area-v2 button[aria-label*="Upload" i], input-area-v2 button[aria-label*="Add file" i], input-area-v2 button[aria-label*="Tải tệp" i], input-area-v2 button[aria-label*="Thêm tệp" i], input-area-v2 button[aria-label*="tải lên" i], .input-area button[aria-label*="Upload" i], .input-area button[aria-label*="tải lên" i]',
-    'input-area-v2 button:has(mat-icon[fonticon="plus"]), .input-area button:has(mat-icon[fonticon="plus"])',
+    '[data-test-id="upload-file-button"], input-area-v2 button[aria-label*="Upload" i], input-area-v2 button[aria-label*="Add file" i], input-area-v2 button[aria-label*="Tải tệp" i], input-area-v2 button[aria-label*="Thêm tệp" i], input-area-v2 button[aria-label*="tải lên" i], input-area-v2 button[aria-label*="Thêm ảnh" i], .input-area button[aria-label*="Upload" i], .input-area button[aria-label*="tải lên" i]',
+    'input-area-v2 button:has(mat-icon[fonticon="plus"]), input-area-v2 button:has(mat-icon[fonticon="add"]), .input-area button:has(mat-icon[fonticon="plus"])',
     'button[aria-label*="Upload" i], button[aria-label*="Add file" i], button[aria-label*="Open upload" i], button[aria-label*="Tải tệp" i], button[aria-label*="Thêm tệp" i], button[aria-label*="Tải lên" i]',
   ];
   const uploadBtn = await findVisible(page, uploadBtnSels, 4000, { excludeSidebar: true });
@@ -404,7 +417,7 @@ async function uploadAudioToGemini(page, filePath, onProgress) {
     await uploadBtn.click({ timeout: 4000 });
     const fcImmediate = await fcPromise;
     if (fcImmediate) {
-      await fcImmediate.setFiles(filePath);
+      await fcImmediate.setFiles(paths.length === 1 ? paths[0] : paths);
       attached = true;
     } else {
       await sleep(400);
@@ -415,13 +428,13 @@ async function uploadAudioToGemini(page, filePath, onProgress) {
         const it = menuItems.nth(i);
         if (!(await it.isVisible().catch(() => false))) continue;
         const txt = (await it.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-        if (/upload file|upload from|tải tệp|tải lên từ|máy tính|device/i.test(txt)) {
+        if (/upload file|upload image|upload photo|upload from|from computer|tải tệp|tải ảnh|tải hình|tải lên từ|máy tính|thiết bị|device/i.test(txt)) {
           const [fc] = await Promise.all([
             page.waitForEvent('filechooser', { timeout: 6000 }).catch(() => null),
             it.click({ timeout: 4000 }),
           ]);
           if (fc) {
-            await fc.setFiles(filePath);
+            await fc.setFiles(paths.length === 1 ? paths[0] : paths);
             attached = true;
           }
           break;
@@ -431,35 +444,119 @@ async function uploadAudioToGemini(page, filePath, onProgress) {
   }
 
   if (!attached) {
-    const input = page.locator('input[type="file"]').last();
-    if ((await input.count().catch(() => 0)) > 0) {
-      await input.setInputFiles(filePath);
+    const fileInputs = page.locator('input[type="file"]');
+    const cnt = await fileInputs.count().catch(() => 0);
+    if (cnt > 0) {
+      // Nếu có input riêng cho multiple hoặc ảnh thì ưu tiên chọn
+      let targetInput = fileInputs.last();
+      if (paths.length > 1) {
+        for (let i = cnt - 1; i >= 0; i--) {
+          const mult = await fileInputs.nth(i).getAttribute('multiple').catch(() => null);
+          if (mult !== null) {
+            targetInput = fileInputs.nth(i);
+            break;
+          }
+        }
+      }
+      await targetInput.setInputFiles(paths.length === 1 ? paths[0] : paths);
       attached = true;
     }
   }
 
   if (!attached) {
-    throw new Error('Không tìm thấy nút đính kèm file MP3 trên giao diện Gemini Web.');
+    throw new Error(`Không tìm thấy nút đính kèm ${isImageUpload ? 'ảnh' : 'file MP3'} trên giao diện Gemini Web.`);
   }
 
-  const base = path.parse(filePath).name;
-  // Chờ chip file xuất hiện hoặc hết spinner upload (tối đa 25s)
-  const deadline = Date.now() + 25_000;
+  const baseNames = paths.map((p) => path.parse(p).name);
+  const startWait = Date.now();
+  const deadline = startWait + 30_000;
   while (Date.now() < deadline) {
-    const ready = await page.evaluate((b) => {
-      const hasChip = document.body?.innerText?.includes(b);
-      const spinning = !!document.querySelector('[role="progressbar"], mat-progress-spinner, mat-spinner');
-      return hasChip && !spinning;
-    }, base).catch(() => false);
-    if (ready) break;
-    await sleep(600);
+    const elapsed = Date.now() - startWait;
+    const status = await page.evaluate(({ names, isImg, expected }) => {
+      const isVis = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const composer = document.querySelector('input-area-v2, .input-area, input-container') || document.body;
+      const spinning = [...composer.querySelectorAll('[role="progressbar"], mat-progress-spinner, mat-spinner')].some(isVis);
+      if (!isImg) {
+        const hasChips = names.every((b) => document.body?.innerText?.includes(b));
+        return { ready: hasChips && !spinning, previewCount: hasChips ? names.length : 0, spinning };
+      }
+      const previewNodes = new Set();
+      const previewSel = [
+        'uploader-file-preview',
+        '[data-test-id*="attachment" i]',
+        '[data-test-id*="preview" i]',
+        '.attachment-preview',
+        '.file-preview-container > *',
+        'button[aria-label*="Remove" i]',
+        'button[aria-label*="Xoá" i]',
+        'button[aria-label*="Xóa" i]',
+        'img[src^="blob:"]',
+        'img[src^="data:"]',
+        'img[src*="googleusercontent"]',
+      ].join(', ');
+      for (const el of composer.querySelectorAll(previewSel)) {
+        if (!isVis(el)) continue;
+        const container = el.closest('uploader-file-preview, .attachment-preview, [data-test-id*="preview" i]') || el;
+        previewNodes.add(container);
+      }
+      const previewCount = previewNodes.size;
+      const ready = !spinning && (previewCount >= expected || previewCount > 0);
+      return { ready, previewCount, spinning };
+    }, { names: baseNames, isImg: isImageUpload, expected: paths.length }).catch(() => ({ ready: false, previewCount: 0, spinning: false }));
+
+    if (status.ready && (!isImageUpload || status.previewCount >= paths.length || elapsed >= 3500)) break;
+    await sleep(500);
   }
-  await sleep(600);
+  await sleep(700);
 }
 
-async function fillPromptAndSubmit(page, editor, prompt, onProgress) {
-  onProgress?.('Đang gửi prompt yêu cầu phân tích từng giây…');
-  await editor.click({ timeout: 4000 });
+async function uploadAudioToGemini(page, filePath, onProgress) {
+  return uploadFilesToGemini(page, [filePath], onProgress);
+}
+
+/** Đóng các hộp thoại nổi (Consent / Giới thiệu / Mat-Dialog) của Gemini Web nếu đang che ô nhập prompt. */
+async function dismissBlockingDialogs(page) {
+  const dlgSel = '.cdk-overlay-container mat-dialog-container, .cdk-overlay-container .mat-mdc-dialog-container, .cdk-overlay-container [role="dialog"]';
+  for (let round = 0; round < 3; round++) {
+    const dlg = page.locator(dlgSel).first();
+    if (!(await dlg.isVisible().catch(() => false))) break;
+    const btns = dlg.locator('mat-dialog-actions button, .mat-mdc-dialog-actions button, button');
+    const n = await btns.count().catch(() => 0);
+    let clicked = false;
+    for (let i = 0; i < n; i++) {
+      const b = btns.nth(i);
+      if (!(await b.isVisible().catch(() => false)) || !(await b.isEnabled().catch(() => false))) continue;
+      const txt = (await b.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+      if (/đồng ý|đã hiểu|tiếp tục|bắt đầu|xong|đóng|ok|got it|agree|continue|dismiss|accept|close/i.test(txt)) {
+        await b.click({ timeout: 2500 }).catch(() => {});
+        clicked = true;
+        break;
+      }
+    }
+    if (!clicked && n > 0) {
+      const lastBtn = btns.nth(n - 1);
+      if (await lastBtn.isVisible().catch(() => false)) {
+        await lastBtn.click({ timeout: 2000 }).catch(() => {});
+        clicked = true;
+      }
+    }
+    if (!clicked) {
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+    await sleep(350);
+  }
+}
+
+async function fillPromptAndSubmit(page, editor, prompt, onProgress, progressMsg = 'Đang gửi prompt phân tích…') {
+  onProgress?.(progressMsg);
+  await dismissBlockingDialogs(page);
+  await editor.click({ timeout: 4000 }).catch(async () => {
+    await dismissBlockingDialogs(page);
+    await editor.click({ timeout: 3000, force: true });
+  });
   await sleep(150);
 
   // Thử fill trước (nhanh, nguyên khối); nếu Angular editor không nhận thì fallback keyboard.insertText
@@ -596,8 +693,8 @@ export function hasParseableJsonObject(rawText, codeBlocks = []) {
   return false;
 }
 
-async function waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, { expectJson = false } = {}) {
-  onProgress?.('Gemini Web đang nghe file MP3 và suy luận từng giây…');
+async function waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, { expectJson = false, waitLabel = 'Gemini Web đang phân tích và suy luận…' } = {}) {
+  onProgress?.(waitLabel);
   const deadline = Date.now() + timeoutMs;
   let lastText = '';
   let stableRounds = 0;
@@ -692,6 +789,7 @@ async function waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, {
 async function executeGeminiWebPrompt(opts) {
   const {
     filePath = null,
+    filePaths = null,
     prompt,
     modelName = 'Neon',
     thinkingLevel = 'Trung bình',
@@ -704,6 +802,12 @@ async function executeGeminiWebPrompt(opts) {
   } = opts || {};
 
   if (!String(prompt || '').trim()) throw new Error('Thiếu prompt gửi Gemini Web');
+
+  const allFiles = [
+    ...(Array.isArray(filePaths) ? filePaths : (filePaths ? [filePaths] : [])),
+    ...(filePath ? [filePath] : []),
+  ].map((p) => String(p || '').trim()).filter(Boolean);
+  const hasImages = allFiles.some((p) => IMAGE_FILE_RE.test(p));
 
   const isMock = !!context;
   const targetUrl = String(url || '').trim() || DEFAULT_GEMINI_WEB_URL;
@@ -718,15 +822,23 @@ async function executeGeminiWebPrompt(opts) {
     await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
 
     const editor = await ensureLoggedIn(page);
+    await dismissBlockingDialogs(page);
     const { selectedModel } = await selectModelAndThinking(page, modelName, thinkingLevel, onProgress);
 
-    if (filePath) await uploadAudioToGemini(page, filePath, onProgress);
+    if (allFiles.length) await uploadFilesToGemini(page, allFiles, onProgress);
+    await dismissBlockingDialogs(page);
 
     const mrCount = await page.locator('model-response').count().catch(() => 0);
     const beforeCount = mrCount > 0 ? mrCount : await page.locator(RESPONSE_SEL).count().catch(() => 0);
-    await fillPromptAndSubmit(page, editor, prompt, onProgress);
+    const submitMsg = hasImages
+      ? `Đang gửi ${allFiles.length} ảnh & prompt đạo diễn nhiếp ảnh cho ${modelName}…`
+      : 'Đang gửi prompt yêu cầu phân tích từng giây…';
+    const waitLabel = hasImages
+      ? `Gemini Web (${selectedModel || modelName}) đang phân tích chuyên sâu 4 lớp góc máy · ánh sáng · tư thế · bối cảnh…`
+      : 'Gemini Web đang nghe file MP3 và suy luận từng giây…';
+    await fillPromptAndSubmit(page, editor, prompt, onProgress, submitMsg);
 
-    const { rawText, codeBlocks } = await waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, { expectJson });
+    const { rawText, codeBlocks } = await waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, { expectJson, waitLabel });
     if (!isMock && ownMode === 'visible') await setWindowState(ctx, page, 'minimized');
     return { rawText, codeBlocks, selectedModel };
   } catch (err) {

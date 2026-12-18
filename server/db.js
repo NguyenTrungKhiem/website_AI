@@ -14,6 +14,7 @@ export const DIRS = {
   audio: path.join(DATA_DIR, 'audio'),
   merged: path.join(DATA_DIR, 'merged'),
   tmp: path.join(DATA_DIR, 'tmp'),
+  fbConcepts: path.join(DATA_DIR, 'fb-concepts'),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
@@ -68,14 +69,55 @@ const DEFAULT_SETTINGS = {
 // shopeeHistory: lịch sử itemId Shopee đã gom / dùng / bỏ qua (chống trùng tuyệt đối giữa các lần chạy /shop)
 // shopBatches: các lô sản phẩm vừa gom từ Shop Shopee đang chờ người dùng làm sạch ảnh
 // bgRotation: con trỏ xoay vòng bối cảnh tăng dần cho từng tab ({ [workflowId]: { cursor, lastPickedIds, updatedAt } })
-const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], jobs: [], audios: [], merges: [], posts: [], runs: [], codes: [], shopeeHistory: [], shopBatches: [], bgRotation: {} };
+// fbConcepts: kho Concept bài post Facebook đã bóc tách & phân tích (tách biệt từng bộ Nam / Nữ)
+const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], jobs: [], audios: [], merges: [], posts: [], runs: [], codes: [], shopeeHistory: [], shopBatches: [], bgRotation: {}, fbConcepts: [] };
 
 // Cài đặt của Gemini API cũ (đã bỏ) -> xoá khỏi db.json cũ
 const REMOVED_SETTINGS = ['resolution', 'task', 'imageModel', 'concurrency'];
 
+const DATA_SUBDIR_RE = /^(?:[A-Za-z]:[\\/]|\/).*?[\\/]data[\\/]((?:sources|clips|assets|cleaned-backgrounds|outputs|audio|merged|tmp|fb-concepts)(?:[\\/].*)?)$/i;
+
+function relocatePath(str) {
+  const m = str.match(DATA_SUBDIR_RE);
+  if (!m) return str;
+  const rel = m[1].replace(/[\\/]+/g, path.sep);
+  const candidate = path.join(DATA_DIR, rel);
+  if (candidate.toLowerCase() === str.toLowerCase()) return str;
+  if (fs.existsSync(candidate) || !fs.existsSync(str)) return candidate;
+  return str;
+}
+
+function relocateDataPaths(node) {
+  let changed = false;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      const v = node[i];
+      if (typeof v === 'string') {
+        const next = relocatePath(v);
+        if (next !== v) { node[i] = next; changed = true; }
+      } else if (v && typeof v === 'object') {
+        if (relocateDataPaths(v)) changed = true;
+      }
+    }
+  } else if (node && typeof node === 'object') {
+    for (const [k, v] of Object.entries(node)) {
+      if (typeof v === 'string') {
+        const next = relocatePath(v);
+        if (next !== v) { node[k] = next; changed = true; }
+      } else if (v && typeof v === 'object') {
+        if (relocateDataPaths(v)) changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+let relocatedOnLoad = false;
+
 function load() {
   if (!fs.existsSync(DB_FILE)) return structuredClone(EMPTY);
   const data = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  relocatedOnLoad = relocateDataPaths(data);
   const settings = deepMerge(structuredClone(DEFAULT_SETTINGS), data.settings || {});
   for (const k of REMOVED_SETTINGS) delete settings[k];
   if (settings.engine !== 'mock') settings.engine = 'flow';
@@ -102,6 +144,7 @@ export function save() {
     fs.renameSync(tmp, DB_FILE);
   }, 100);
 }
+if (relocatedOnLoad) save();
 
 export function updateSettings(patch) {
   deepMerge(db.settings, patch);
@@ -118,5 +161,5 @@ export const newId = () => crypto.randomBytes(6).toString('hex');
 // Đường dẫn file trong data/ -> URL /media/... cho trình duyệt
 export function mediaUrl(absPath) {
   if (!absPath) return null;
-  return '/media/' + path.relative(DATA_DIR, absPath).split(path.sep).join('/');
+  return '/media/' + path.relative(DATA_DIR, relocatePath(absPath)).split(path.sep).join('/');
 }

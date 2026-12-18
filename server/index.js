@@ -59,6 +59,8 @@ import {
 import { closeGeminiBrowser, geminiWebStatus, showGeminiWindow, DEFAULT_GEMINI_WEB_URL } from './geminiWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
+import { fbBrowserStatus, showFbBrowser, closeFbBrowser } from './facebookPostScraper.js';
+import { listFbConcepts, importFbConcepts, updateFbConcept, reanalyzeFbConcept, deleteFbConcept } from './facebookConcepts.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -80,10 +82,10 @@ process.on('unhandledRejection', (reason) => {
 process.on('exit', (code) => {
   logServer('[PROCESS EXIT] Code:', code);
 });
-// Tắt server → đóng Chrome riêng gọi Shopee & Gemini Web (nếu đang mở) rồi thoát
+// Tắt server → đóng Chrome riêng gọi Shopee, Gemini Web & Facebook (nếu đang mở) rồi thoát
 const shutdown = (sig) => {
   logServer(`[SIGNAL] ${sig}`);
-  Promise.race([Promise.allSettled([closeAffiliateBrowser(), closeGeminiBrowser()]), new Promise((r) => setTimeout(r, 1500))]).finally(() => process.exit(0));
+  Promise.race([Promise.allSettled([closeAffiliateBrowser(), closeGeminiBrowser(), closeFbBrowser()]), new Promise((r) => setTimeout(r, 1500))]).finally(() => process.exit(0));
 };
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -166,6 +168,7 @@ app.get('/api/state', (req, res) => {
     workflows: listWorkflows(),
     posts: db.posts,
     shopBatches: db.shopBatches || [],
+    fbConcepts: listFbConcepts(),
     bgRotation: db.bgRotation || {},
     shopeeHistoryCount: (db.shopeeHistory || []).length,
     codeIndex: getCodeIndex(),
@@ -1122,6 +1125,29 @@ app.delete('/api/shopee/history/:itemId', wrap(async (req, res) => {
   res.json({ ok: true, items: removeShopeeHistoryItem(req.params.itemId) });
 }));
 
+// ---------- Kho Concept Facebook (tách biệt Nam / Nữ) ----------
+app.get('/api/fb/status', wrap(async (_req, res) => {
+  res.json(await fbBrowserStatus());
+}));
+app.post('/api/fb/open', wrap(async (req, res) => {
+  res.json(await showFbBrowser(req.body?.url));
+}));
+app.get('/api/fb-concepts', wrap(async (req, res) => {
+  res.json({ concepts: listFbConcepts({ gender: req.query.gender || null }) });
+}));
+app.post('/api/fb-concepts/import', wrap(async (req, res) => {
+  res.json(await importFbConcepts(req.body || {}));
+}));
+app.patch('/api/fb-concepts/:id', wrap(async (req, res) => {
+  res.json(updateFbConcept(req.params.id, req.body || {}));
+}));
+app.post('/api/fb-concepts/:id/reanalyze', wrap(async (req, res) => {
+  res.json(await reanalyzeFbConcept(req.params.id, req.body || {}));
+}));
+app.delete('/api/fb-concepts/:id', wrap(async (req, res) => {
+  res.json(deleteFbConcept(req.params.id));
+}));
+
 // ---------- Job tạo video ----------
 // Motion control: 1 job cho mỗi clip được chọn (xử lý hàng loạt)
 app.post('/api/jobs/motion', wrap(async (req, res) => {
@@ -1454,7 +1480,7 @@ const findProductRun = (id) => {
 app.get('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
   const dfltLogo = defaultBrandLogoPrefs();
-  const gender = run.workflow === 'anh-model-nam' ? 'male' : 'female';
+  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam') ? 'male' : 'female';
   res.json({
     mode: productInputsOf(run.workflow).mode,
     rows: buildProductRows(run),
@@ -1470,7 +1496,7 @@ app.get('/api/runs/:id/products', wrap(async (req, res) => {
 // (anh-model.js stage 'badge'); remerge = true khi có bước phải làm lại
 app.put('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
-  const gender = run.workflow === 'anh-model-nam' ? 'male' : 'female';
+  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam') ? 'male' : 'female';
   const rows = saveRunProducts(run, req.body?.products, {
     badgePrefs: req.body?.badgePrefs || null,
     saveBrandLogoDefault: !!req.body?.saveBrandLogoDefault,

@@ -123,7 +123,7 @@ export function defaultBrandLogoPrefs() {
  * Mặc định Nữ dùng font chữ ký Laurel + vòng lá nguyệt quế; Nam dùng Space Grotesk + khung tối giản.
  */
 export function badgePrefsOf(run) {
-  const isMale = run?.workflow === 'anh-model-nam';
+  const isMale = run?.workflow === 'anh-model-nam' || run?.workflow === 'fb-concept-nam';
   const dfltStyle = isMale ? 'modern_male' : 'laurel_script';
   const dfltFrame = isMale ? 'boutique_pill' : 'laurel_wreath';
   const style = VALID_BADGE_STYLES.includes(run?.badgePrefs?.style) ? run.badgePrefs.style : dfltStyle;
@@ -455,7 +455,11 @@ export function productItemsOf(run) {
 export function buildProductRows(run, { override = null } = {}) {
   const pi = productInputsOf(run.workflow);
   if (!pi) return [];
-  const gender = run.workflow === 'anh-model-nam' ? 'male' : run.workflow === 'anh-model' ? 'female' : null;
+  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam')
+    ? 'male'
+    : (run.workflow === 'anh-model' || run.workflow === 'fb-concept-nu')
+      ? 'female'
+      : null;
   const wfName = WORKFLOWS[run.workflow]?.name || run.workflow;
   const modelAsset = run.inputs?.model ? db.assets.find((a) => a.id === run.inputs.model) : null;
   const modelName = cleanAssetName(modelAsset?.name) || 'model';

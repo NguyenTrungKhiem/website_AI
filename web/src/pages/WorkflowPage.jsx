@@ -9,6 +9,7 @@ import ModelOutfitsEditor, { emptyModelOutfit, validateModelOutfitsClient } from
 import SetPieces, { BOTTOM_LABELS } from './SetPieces.jsx';
 import SunoAudioPanel from './SunoAudioPanel.jsx';
 import ShopBatchPanel from './ShopBatchPanel.jsx';
+import FbConceptPanel from './FbConceptPanel.jsx';
 import TikTokSlidesModal from './TikTokSlidesModal.jsx';
 import { BADGE_FONTS, BADGE_FRAMES, BADGE_TONES, DEFAULT_BRAND_LOGO_POS, ensureBadgeFontLoaded, fontConfigOf, renderBadgeData, renderBadgePng, renderBrandTextData, renderBrandTextPng } from '../badgeRenderer.js';
 
@@ -124,8 +125,25 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   const modelOutfits = modelOutfitsKey
     ? (Array.isArray(inputs[modelOutfitsKey]) && inputs[modelOutfitsKey].length ? inputs[modelOutfitsKey] : [emptyModelOutfit()])
     : null;
+  const isFbConcept = !!wf.fbConceptMode;
+  const fbOutfitMode = (inputs.fbOutfitMode || options.outfitMode) === 'multi' ? 'multi' : 'single';
+  const effectiveModelOutfits = (isFbConcept && fbOutfitMode === 'single' && modelOutfits)
+    ? [modelOutfits[0] || emptyModelOutfit()]
+    : modelOutfits;
+  const selectedFbConcept = isFbConcept
+    ? (state.fbConcepts || []).find((c) => c.id === inputs.fbConceptId && c.gender === wf.fbConceptMode.gender) || null
+    : null;
+  const fbSlideCount = selectedFbConcept
+    ? (Array.isArray(inputs.fbPhotoIds) && inputs.fbPhotoIds.length
+      ? selectedFbConcept.photos.filter((p) => inputs.fbPhotoIds.includes(p.id)).length
+      : selectedFbConcept.selectedCount)
+    : 0;
+  if (isFbConcept) {
+    if (!selectedFbConcept) missing.push('Concept Facebook trong kho');
+    else if (fbSlideCount === 0) missing.push('Ảnh mẫu trong Concept Facebook');
+  }
   if (wf.modelOutfits) {
-    for (const msg of validateModelOutfitsClient(wf.modelOutfits, modelOutfits, state.assets)) missing.push(msg);
+    for (const msg of validateModelOutfitsClient(wf.modelOutfits, effectiveModelOutfits, state.assets)) missing.push(msg);
   }
   // Quy trình cần ảnh mặt sau cho từng trang phục: chưa chọn và cũng chưa có ảnh mặt sau tạo từ ảnh đó -> chưa chạy được
   if (wf.backInput && wf.codedInput) {
@@ -165,11 +183,13 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   const maxLooks = rule?.maxOutfitsByDuration?.[effectiveOptions.duration] || rule?.maxOutfits || 3;
   if (looks && looks.length > maxLooks) missing.push(`${ruleName}${rule?.maxOutfitsByDuration ? ` bản ${effectiveOptions.duration}` : ''} nhận tối đa ${maxLooks} outfit (đang có ${looks.length})`);
   if (looks && captionMode === 'text' && !cleanCaptionText(looks[0]?.text).trim()) missing.push('Chữ trên video (outfit 1)');
-  const outfitCount = modelOutfits
-    ? modelOutfits.length
-    : wf.inputs.find((i) => i.multiple)
-      ? (inputs[wf.inputs.find((i) => i.multiple).key]?.length || 0)
-      : 0;
+  const outfitCount = isFbConcept
+    ? fbSlideCount
+    : modelOutfits
+      ? modelOutfits.length
+      : wf.inputs.find((i) => i.multiple)
+        ? (inputs[wf.inputs.find((i) => i.multiple).key]?.length || 0)
+        : 0;
   const missingClips = perClip.length
     ? selectedClips.filter((c) => perClip.some((inp) => inp.required && !clipInputs[c.id]?.[inp.key])).length
     : 0;
@@ -179,7 +199,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
       const cleanOverride = overrideInputs && typeof overrideInputs === 'object' && !overrideInputs.nativeEvent && !overrideInputs.preventDefault ? overrideInputs : null;
       const base = cleanOverride || inputs;
       const payloadInputs = modelOutfitsKey
-        ? { ...base, [modelOutfitsKey]: cleanOverride?.[modelOutfitsKey] || modelOutfits }
+        ? { ...base, [modelOutfitsKey]: cleanOverride?.[modelOutfitsKey] || effectiveModelOutfits }
         : looksKey
           ? { ...base, [looksKey]: looks }
           : base;
@@ -364,6 +384,18 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
             refresh={refresh}
           />
         )}
+        {wf.fbConceptMode && (
+          <FbConceptPanel
+            wfId={wf.id}
+            gender={wf.fbConceptMode.gender}
+            state={state}
+            refresh={refresh}
+            inputs={inputs}
+            setInputs={setInputs}
+            options={options}
+            setOptions={setOptions}
+          />
+        )}
         {wf.modelOutfits && (
           <>
             <ShopBatchPanel
@@ -374,15 +406,29 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
               refresh={refresh}
               inputs={inputs}
               setInputs={setInputs}
-              modelOutfits={modelOutfits}
+              modelOutfits={effectiveModelOutfits}
               autoSetup={autoSetup}
               onRefreshAuto={refreshAutoSetup}
               onStartRun={start}
+              isFbConcept={isFbConcept}
+              fbOutfitMode={fbOutfitMode}
+              onChangeFbOutfitMode={(mode) => {
+                setInputs((s) => ({ ...s, fbOutfitMode: mode }));
+                setOptions((o) => ({ ...o, outfitMode: mode }));
+              }}
             />
             <ModelOutfitsEditor
               config={wf.modelOutfits}
-              value={modelOutfits}
-              onChange={(v) => setInputs((s) => ({ ...s, [wf.modelOutfits.key]: v }))}
+              value={effectiveModelOutfits}
+              singleModeSlideCount={isFbConcept && fbOutfitMode === 'single' ? fbSlideCount : 0}
+              onChange={(v) => setInputs((s) => {
+                if (isFbConcept && fbOutfitMode === 'single') {
+                  const prev = Array.isArray(s[wf.modelOutfits.key]) ? s[wf.modelOutfits.key] : [];
+                  const nextFirst = Array.isArray(v) && v.length ? v[0] : emptyModelOutfit();
+                  return { ...s, [wf.modelOutfits.key]: [nextFirst, ...prev.slice(1)] };
+                }
+                return { ...s, [wf.modelOutfits.key]: v };
+              })}
               state={state}
               refresh={refresh}
             />
@@ -476,9 +522,13 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
               ▶ Chạy {wf.name}{' '}
               {noVideo
                 ? (outfitCount
-                    ? modelOutfits && outfitCount >= 2
-                      ? `– ${outfitCount} bộ (${Math.ceil(outfitCount / 5)} bài TikTok 5 slide)`
-                      : `– ${outfitCount} ảnh`
+                    ? isFbConcept
+                      ? outfitCount >= 2
+                        ? `– ${outfitCount} ảnh (1 bài TikTok ${Math.min(35, outfitCount)} slide)`
+                        : `– 1 ảnh`
+                      : modelOutfits && outfitCount >= 2
+                        ? `– ${outfitCount} bộ (${Math.ceil(outfitCount / 5)} bài TikTok 5 slide)`
+                        : `– ${outfitCount} ảnh`
                     : '')
                 : `cho ${clipIds.length} đoạn`}
             </>
@@ -923,8 +973,16 @@ function OutputGallery({ run: r, jobs, state, refresh, onOpenProducts = null }) 
   const byId = useMemo(() => Object.fromEntries(jobs.map((j) => [j.id, j])), [jobs]);
   const [savedMsg, setSavedMsg] = useState('');
   const [zoom, setZoom] = useState(null); // { key, coded } ảnh kết quả đang phóng to (coded = xem bản có mã)
+  const isFbConceptRun = r.workflow === 'fb-concept-nu' || r.workflow === 'fb-concept-nam';
+  const defaultPerPost = isFbConceptRun ? Math.min(35, Math.max(2, r.outputs.length || 5)) : 5;
   const [slideMode, setSlideMode] = useState(false);
-  const [perPost, setPerPost] = useState(5);
+  const [perPost, setPerPost] = useState(defaultPerPost);
+  const [perPostCustom, setPerPostCustom] = useState(false);
+  useEffect(() => {
+    if (isFbConceptRun && !perPostCustom && r.outputs.length >= 2) {
+      setPerPost(Math.min(35, r.outputs.length));
+    }
+  }, [isFbConceptRun, perPostCustom, r.outputs.length]);
   const [useCodedZip, setUseCodedZip] = useState(true);
   const [slideModalPacks, setSlideModalPacks] = useState(null);
 
@@ -1012,7 +1070,7 @@ function OutputGallery({ run: r, jobs, state, refresh, onOpenProducts = null }) 
             {slideMode && (
               <label className="row small" style={{ gap: 4, alignItems: 'center' }} title="Mặc định 5 slide cho 1 bài đăng TikTok Photo Mode">
                 <span>Slide/bài:</span>
-                <input type="number" min={2} max={35} style={{ width: 52 }} value={perPost} onChange={(e) => setPerPost(e.target.value)} />
+                <input type="number" min={2} max={35} style={{ width: 52 }} value={perPost} onChange={(e) => { setPerPostCustom(true); setPerPost(e.target.value); }} />
               </label>
             )}
             <label className="check small" title="Ưu tiên đóng gói / đăng bản đã in mã sản phẩm & logo thương hiệu (nếu có)">
@@ -1304,7 +1362,7 @@ function MultiBadgePreview({ frameUrl, frame, badges, activeKey, badgePrefs, fon
 // Bảng "Mã & sản phẩm": hỗ trợ nhiều sản phẩm trên cùng 1 ảnh (Áo Trái trên, Quần/Váy Phải trên, Khoác/Túi đối xứng)
 // + 10 font chữ ký & serif + 6 kiểu khung hoa lá / không khung + logo thương hiệu che Gemini + xuất Excel 6 cột DiamondShop.
 function ProductCodeSheet({ run: r, state, refresh, onClose }) {
-  const isMale = r.workflow === 'anh-model-nam';
+  const isMale = r.workflow === 'anh-model-nam' || r.workflow === 'fb-concept-nam';
   const [frame, setFrame] = useState(null);
   const [rows, setRows] = useState(null);
   const [badgeStyle, setBadgeStyle] = useState(() => (isMale ? 'modern_male' : 'laurel_script'));

@@ -248,14 +248,10 @@ export function pickLookbookPose(gender = 'female', outfitIndex = 0, { hasBag = 
   return hasBag ? entry.withBag : entry.noBag;
 }
 
-export function buildDynamicRenderPrompt({
+function buildGarmentAndAccessoryBlocks({
   gender = 'female',
   items = {},
-  stylePreset = '',
-  outfitStyle = '',
   autoBag = true,
-  baseTemplate = '',
-  outfitIndex = 0,
 }) {
   const presentSlots = SLOT_ORDER.filter((k) => items[k]);
   const isFemale = gender === 'female';
@@ -281,13 +277,13 @@ export function buildDynamicRenderPrompt({
       missingLines.push(
         isFemale
           ? '- MISSING BOTTOM (not provided): dress her with stylish, well-fitted matching trousers, jeans or a skirt selected by AI to complement the provided top/jacket in color palette, fabric weight and silhouette.'
-          : '- MISSING TROUSERS (not provided): dress him with well-tailored matching trousers, chinos, jeans or shorts selected by AI to match the color palette and style of the provided top/jacket.'
+          : '- MISSING TROUSERS (not provided): dress him with well-tailored matching trousers, chinos, jeans or shorts selected by AI to match the color palette and style of the provided top/jacket.',
       );
     } else if (!items.top && !items.dress) {
       missingLines.push(
         isFemale
           ? '- MISSING TOP (not provided): dress her with a chic, flattering top/blouse/tee selected by AI that harmonizes cleanly with the provided bottoms/jacket.'
-          : '- MISSING TOP (not provided): dress him with a clean, stylish shirt/t-shirt/polo/knitwear selected by AI that harmonizes with the provided trousers/jacket.'
+          : '- MISSING TOP (not provided): dress him with a clean, stylish shirt/t-shirt/polo/knitwear selected by AI that harmonizes with the provided trousers/jacket.',
       );
     }
   }
@@ -295,7 +291,7 @@ export function buildDynamicRenderPrompt({
     missingLines.push(
       isFemale
         ? '- ONLY OUTER JACKET PROVIDED: style a complete, flattering inner top and matching bottoms/dress selected by AI underneath the exact outer jacket.'
-        : '- ONLY OUTER JACKET PROVIDED: style a complete, sharp inner top and matching trousers selected by AI underneath the exact outer jacket.'
+        : '- ONLY OUTER JACKET PROVIDED: style a complete, sharp inner top and matching trousers selected by AI underneath the exact outer jacket.',
     );
   }
   if (isFemale && presentSlots.length === 1 && items.bag) {
@@ -329,6 +325,21 @@ export function buildDynamicRenderPrompt({
   } else {
     handbagBlock = 'HANDBAG: Do NOT add any handbag or purse.';
   }
+
+  return { presentSlots, inputList, outfitBlock, footwearBlock, handbagBlock };
+}
+
+export function buildDynamicRenderPrompt({
+  gender = 'female',
+  items = {},
+  stylePreset = '',
+  outfitStyle = '',
+  autoBag = true,
+  baseTemplate = '',
+  outfitIndex = 0,
+}) {
+  const isFemale = gender === 'female';
+  const { inputList, outfitBlock, footwearBlock, handbagBlock } = buildGarmentAndAccessoryBlocks({ gender, items, autoBag });
 
   const hasBag = isFemale && (!!items.bag || autoBag !== false);
   const lookNo = Math.max(1, (Math.floor(Number(outfitIndex) || 0) + 1));
