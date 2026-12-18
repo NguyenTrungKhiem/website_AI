@@ -9,7 +9,7 @@
 // onChange nhận danh sách mới HOẶC hàm (danh sách hiện tại) => danh sách mới (dùng khi job xong, tránh ghi đè nhau).
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { AssetPicker, BackViewControl, CaptionModePicker, ImageZoom, MAX_CAPTION_TEXT, cleanCaptionText, useAction } from '../components.jsx';
+import { AssetPicker, BackViewControl, CaptionModePicker, ImageZoom, MAX_CAPTION_TEXT, SmartProductCodeField, cleanCaptionText, isValidCode, normalizeCodeInput, useAction } from '../components.jsx';
 
 // [tên nút, câu phong cách tiếng Anh gửi cho AI]
 const STYLE_PRESETS = [
@@ -50,18 +50,22 @@ const bagOfLook = (motionBag, look, has) => {
 };
 
 // Ô nhập / sửa mã sản phẩm của món chính (chế độ "Mã sản phẩm"): mã lưu lên ảnh mặt trước của món (asset.productCode, sổ mã chung —
-// giống ô mã của tab Nữ), lần chạy in đúng mã này. Để trống = tự cấp mã khi chạy. Lưu khi rời ô hoặc bấm Enter.
-const normCode = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toUpperCase().replace(/[\s.]+/g, '_').replace(/[^A-Z0-9_-]/g, '');
-function CodeInput({ asset, refresh }) {
+// giống ô mã của tab Nữ), lần chạy in đúng mã này. Để trống = tự cấp mã khi chạy. Chọn danh mục Nam hoặc gõ tiền tố để gợi ý số +1.
+function CodeInput({ asset, codeIndex, refresh }) {
   const [draft, setDraft] = useState(null); // null = đang hiện mã đã lưu
   const [msg, setMsg] = useState(null);
   const saved = asset.productCode || '';
-  const save = async () => {
-    const code = normCode(draft ?? saved);
-    if (draft == null || code === saved) { setDraft(null); return; }
+  const save = async (explicitCode = null) => {
+    const code = normalizeCodeInput(explicitCode ?? draft ?? saved).replace(/^_+|_+$/g, '');
+    if (explicitCode == null && (draft == null || code === saved)) { setDraft(null); return; }
     if (!code) { setDraft(null); return; } // xoá trắng = giữ mã cũ / tự cấp khi chạy
+    if (!isValidCode(code)) {
+      setMsg({ ok: false, text: 'Mã cần dạng LOAI_SO, vd. AOM_01' });
+      return;
+    }
+    if (code === saved) { setDraft(null); return; }
     try {
-      await api.assignCode(asset.id, code);
+      await api.assignCode(asset.id, code, 'male');
       setDraft(null);
       setMsg({ ok: true, text: `Đã lưu mã ${code}` });
       await refresh();
@@ -70,20 +74,21 @@ function CodeInput({ asset, refresh }) {
     }
   };
   return (
-    <>
-      <input
-        className="caption-text"
-        style={{ maxWidth: 170, textTransform: 'uppercase' }}
-        placeholder="Gõ mã, VD: AO_01"
-        title="Mã sản phẩm in lên video khi mặc outfit này (dạng LOAI_SO, không dấu). Để trống = tự cấp mã khi chạy."
+    <div className="row" style={{ gap: 8, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <SmartProductCodeField
+        compact
+        gender="male"
+        codeIndex={codeIndex}
+        assetId={asset.id}
+        initialSavedCode={saved || null}
         value={draft ?? saved}
-        onChange={(e) => { setDraft(normCode(e.target.value)); setMsg(null); }}
-        onBlur={save}
-        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+        placeholder="AOM_01"
+        onChange={(v) => { setDraft(v); setMsg(null); }}
+        onCommit={(c) => save(c)}
       />
       {!saved && draft == null && <span className="small muted">chưa có mã → tự cấp khi chạy</span>}
       {msg && <span className={'small ' + (msg.ok ? 'muted' : 'warn-text')}>{msg.text}</span>}
-    </>
+    </div>
   );
 }
 
@@ -392,7 +397,7 @@ export default function MaleOutfits({ slots, value, onChange, max = 3, captionMo
                       </select>
                       {noCode
                         ? <span className="small muted">không in mã khi mặc outfit này (các outfit khác vẫn in)</span>
-                        : mainAsset && <CodeInput key={mainAsset.id} asset={mainAsset} refresh={refresh} />}
+                        : mainAsset && <CodeInput key={mainAsset.id} asset={mainAsset} codeIndex={state?.codeIndex} refresh={refresh} />}
                     </>
                   ) : <span className="small muted">outfit chưa có món nào nên không in mã</span>}
                 </>

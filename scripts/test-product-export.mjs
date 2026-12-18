@@ -161,7 +161,7 @@ async function main() {
   assert.equal(rows[1].code, 'AO_01');
   assert.equal(rows[1].shopeeUrl, null);
   assert.equal(rows[1].linkOk, false);
-  assert.equal(rows[2].code, 'AO_02', 'cùng tiền tố AO trong 1 lần chạy -> số kế tiếp');
+  assert.equal(rows[2].code, 'AOKF_01', 'Áo khoác dạ ở quy trình Nữ khớp danh mục AOKF_');
   assert.equal(rows[2].linkOk, false, 'thiếu shopId/itemId -> cảnh báo');
   assert.equal(rows[2].shopeeUrl, 'https://shopee.vn/x');
   // Mã kế thừa theo chuỗi ảnh gốc: ảnh gốc o1 đã có mã trong sổ -> dòng của o1cc dùng lại mã đó
@@ -206,7 +206,7 @@ async function main() {
   assert.equal(assetOf('o2').product.affiliateUrl, 'https://s.shopee.vn/aoThun99k', 'link Shopee Aff nhập tay ghi ngược lên ảnh trang phục');
   assert.equal(assetOf('o2').productCode, 'AO_2', 'cấp mã cho ảnh trang phục trong sổ mã chung (assignCode)');
   assert.ok(db.codes.some((c) => c.code === 'AO_2' && c.assetId === 'o2'), 'sổ mã có AO_2');
-  assert.equal(rows[2].code, 'AO_03', 'không mã -> vẫn gợi ý (số kế tiếp sau AO_2 vừa cấp) nhưng không in');
+  assert.equal(rows[2].code, 'AOKF_01', 'không mã -> vẫn gợi ý theo danh mục AOKF_ nhưng không in');
   assert.equal(rows[2].codeSaved, false);
   assert.ok(fs.existsSync(path.join(DATA_DIR, 'assets', 'badge-run2-o1cc.png')), 'PNG khung mã theo id ảnh');
   assert.equal(rows[0].badge.x, 0.3);
@@ -268,11 +268,12 @@ async function main() {
   assert.equal(r2.getCell(1).value, 'VAY_11');
   assert.equal(typeof r2.getCell(2).value, 'number', 'giá là số');
   assert.equal(r2.getCell(2).value, 259000);
+  assert.equal(r2.getCell(2).numFmt, '0');
   assert.equal(r2.getCell(3).value, 'Đầm hoa nhí dáng xoè', 'cột 3 = Tên sản phẩm');
   assert.equal(cellText(r2.getCell(4)), 'coded-run2-o1cc.png', 'ô Ảnh = tên file ảnh render (bản có mã)');
   assert.equal(r2.getCell(4).value.hyperlink, 'http://127.0.0.1:3001/media/outputs/coded-run2-o1cc.png', 'link tới ảnh trên server (baseUrl bỏ "/" cuối)');
   assert.equal(r2.getCell(5).value, 20895, 'hoa hồng là số');
-  assert.equal(r2.getCell(5).numFmt, '#,##0');
+  assert.equal(r2.getCell(5).numFmt, '0');
   assert.equal(cellText(r2.getCell(6)), 'https://s.shopee.vn/vay11');
   assert.equal(r2.getCell(6).value.hyperlink, 'https://s.shopee.vn/vay11');
   const r3 = ws.getRow(3);

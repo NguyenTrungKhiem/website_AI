@@ -1375,7 +1375,9 @@ function flowPrompt(prompt, imageCount) {
 }
 
 // Các ô media đang có trong dự án: { i, key, text, icons, hasVideo, src, isrc }
-const TILE = 'main [role="group"]';
+// Lưu ý: thanh lọc đầu trang Flow (<flow-media-filter-bar><div class="filter-capsule" role="group" aria-label="Media filters">)
+// cũng mang role="group" bên trong <main> -> phải loại trừ, nếu không before.above bị lệch +1 khiến waitForResult cắt mất ô ảnh mới.
+export const TILE = 'main [role="group"]:not(.filter-capsule):not([aria-label="Media filters"])';
 const tiles = (page) =>
   page.locator(TILE).evaluateAll((els) =>
     els.map((e, i) => {
@@ -1418,7 +1420,7 @@ export function flowFailure(raw) {
 }
 
 export const FLOW_PAGE_ERROR_RE = /couldn.t generate|failed|something went wrong|try again|violat|policy|error|limit|quota|exceeded|refund|not supported|unable to|unusual activity|not been charged|captcha|verify it'?s you/i;
-const FAILED_RE = /couldn.t generate|failed|something went wrong|try again|violat|policy|error|unable to generate|not allowed|unusual activity|not been charged|captcha|verify it'?s you/i;
+const FAILED_RE = /couldn.t generate|failed|something went wrong|try again|violat|policy|error|limit|quota|exceeded|refund|unable to generate|not allowed|unusual activity|not been charged|captcha|verify it'?s you/i;
 const isFailed = (t) => FAILED_RE.test(t.text) || FAILED_RE.test(t.key) || (t.icons && /error|warning/i.test(t.icons));
 const isGenerating = (t) => /\d+\s*%/.test(t.text);
 // Mã file media: phần cuối đường dẫn, bỏ chữ ký ?Expires=… (đổi theo thời gian).
@@ -1509,14 +1511,17 @@ const isUploadTile = (t, names) => t.key.startsWith('vs-') || names.some((nm) =>
  */
 async function waitForResult(page, before, log, names, kind = 'video', isCancelled) {
   const startedAt = Date.now();
-  const deadline = startedAt + 20 * 60_000;
+  const maxWaitMs = kind === 'image' ? 3 * 60_000 : 15 * 60_000;
+  const deadline = startedAt + maxWaitMs;
+  const mediaNoun = kind === 'image' ? 'ảnh' : 'video';
+  const pollMs = kind === 'image' ? 2000 : 5000;
   let reported = '';
   let lastSrc = '';
   let waitedNote = false;
   while (Date.now() < deadline) {
     if (isCancelled?.()) throw new Error('Job đã huỷ theo yêu cầu.');
 
-    await sleep(5000);
+    await sleep(pollMs);
 
     if (isCancelled?.()) throw new Error('Job đã huỷ theo yêu cầu.');
 
@@ -1536,22 +1541,25 @@ async function waitForResult(page, before, log, names, kind = 'video', isCancell
       continue; // mốc chưa hiện ra -> chờ
     }
     const fresh = region.slice(0, Math.max(0, region.length - before.above));
-    const t = fresh.find((x) => !isUploadTile(x, names));
+    const candidates = fresh.filter((x) => !isUploadTile(x, names));
+    const t = candidates.find((x) => isFailed(x))
+      || candidates.find((x) => (kind === 'image' ? !x.src && /^https?:/.test(x.isrc || '') : /^https?:/.test(x.src || '')))
+      || candidates[0];
     if (!t) {
       // Sau 30s: nếu nút Start generation đã quay lại bật và prompt box trống -> Flow đã bỏ qua/lỗi ngầm
       if (Date.now() - startedAt > 30_000) {
         const startBtn = page.getByRole('button', { name: 'Start generation' });
         if (await startBtn.isEnabled().catch(() => false)) {
-          throw new Error('Flow không bắt đầu tạo video (nút tạo đã quay về ban đầu, có thể prompt bị từ chối).');
+          throw new Error(`Flow không bắt đầu tạo ${mediaNoun} (nút tạo đã quay về ban đầu, có thể prompt bị từ chối).`);
         }
       }
       // Sau 90s: nếu vẫn không có ô mới nào xuất hiện
       if (Date.now() - startedAt > 90_000) {
-        throw new Error('Flow không tạo ô video mới sau 90 giây (có thể Flow đã gặp lỗi hoặc từ chối prompt).');
+        throw new Error(`Flow không tạo ô ${mediaNoun} mới sau 90 giây (có thể Flow đã gặp lỗi hoặc từ chối prompt).`);
       }
       if (!waitedNote && Date.now() - startedAt > 30_000) {
         waitedNote = true;
-        log('Đang chờ Flow khởi tạo ô video mới…');
+        log(`Đang chờ Flow khởi tạo ô ${mediaNoun} mới…`);
       }
       continue;
     }
@@ -1563,7 +1571,11 @@ async function waitForResult(page, before, log, names, kind = 'video', isCancell
       if (pct !== reported) log(`Đang tạo… ${(reported = pct)}`);
       continue;
     }
-    if (Date.now() - startedAt < 25_000) continue;
+    if (!waitedNote && Date.now() - startedAt > 30_000) {
+      waitedNote = true;
+      log(kind === 'image' ? 'Đang chờ Flow tạo ảnh…' : 'Đang chờ Flow tạo video…');
+    }
+    if (kind !== 'image' && Date.now() - startedAt < 25_000) continue;
     // Video: cần <video src>; ảnh: cần <img src> và không phải ô video
     let media = kind === 'image' ? (t.src ? '' : t.isrc) : t.src;
     if (kind !== 'image' && !/^https?:/.test(media || '') && /^https?:/.test(t.isrc || '')) {
@@ -1575,7 +1587,11 @@ async function waitForResult(page, before, log, names, kind = 'video', isCancell
     if (mediaId(media) !== mediaId(lastSrc)) { lastSrc = media; continue; } // đợi src ổn định qua 2 lần kiểm tra
     return page.locator(TILE).nth(t.i);
   }
-  throw new Error('Quá 20 phút chưa thấy video kết quả trên Flow');
+  throw new Error(
+    kind === 'image'
+      ? 'Quá 3 phút chưa thấy ảnh kết quả trên Flow (Flow bị treo hoặc lỗi ngầm) — bấm Thử lại hoặc Lấy từ Flow.'
+      : 'Quá 15 phút chưa thấy video kết quả trên Flow',
+  );
 }
 
 // Đóng menu / popover của Flow còn mở (lớp phủ cdk chặn mọi thao tác chuột bên dưới)

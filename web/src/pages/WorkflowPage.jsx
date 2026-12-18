@@ -2,7 +2,7 @@
 // nên thêm quy trình mới ở server/workflows là tự có trang riêng.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { AssetPicker, BackViewControl, CaptionModePicker, ConfirmButton, FileDrop, FlowImageModelBar, ImageZoom, JobCard, JobList, MAX_CAPTION_TEXT, PromptVersionPicker, cleanCaptionText, fmt, useAction } from '../components.jsx';
+import { AssetPicker, BackViewControl, CaptionModePicker, ConfirmButton, FileDrop, FlowImageModelBar, ImageZoom, JobCard, JobList, MAX_CAPTION_TEXT, PromptVersionPicker, SmartProductCodeField, cleanCaptionText, extractPrefixFromInput, fmt, isValidCode, normalizeCodeInput, useAction } from '../components.jsx';
 import FashionSalesView from './FashionSalesView.jsx';
 import MaleOutfits, { emptyLook } from './MaleOutfits.jsx';
 import ModelOutfitsEditor, { emptyModelOutfit, validateModelOutfitsClient } from './ModelOutfitsEditor.jsx';
@@ -341,6 +341,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
               ? [inputs.setTop && 'Áo', inputs.setBottom && (BOTTOM_LABELS[effectiveOptions.bottomType] || 'Quần')].filter(Boolean)
               : rule?.outfitLabels || null}
             isSet={!!rule?.set}
+            gender={wf.id.includes('-nam') ? 'male' : 'female'}
             state={state}
             refresh={refresh}
           />
@@ -566,22 +567,26 @@ function ExercisePromptBox({ wf, value, onChange }) {
 // phẩm, chữ tuỳ ý hay không chữ; onCaption(patch) ghi vào options (captionMode, captionTexts).
 // labels = tên từng ảnh khi chuyển động cần đúng món (đồ bộ: ['Áo', 'Quần / váy']); isSet = 2 ảnh là 1 bộ mặc cùng lúc ->
 // chỉ ảnh đầu (áo) có mã / chữ, in cho cả video
-function OutfitCodes({ ids, backs, onBacks, caption, onCaption, labels = null, isSet = false, state, refresh }) {
+function OutfitCodes({ ids, backs, onBacks, caption, onCaption, labels = null, isSet = false, gender = 'female', state, refresh }) {
   const mode = caption?.mode || 'code';
   const setText = (id, v) => onCaption({ captionTexts: { ...(caption?.texts || {}), [id]: cleanCaptionText(v) } });
   const { busy, error, run } = useAction();
   const [drafts, setDrafts] = useState({});
-  const normalize = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toUpperCase().replace(/[\s.]+/g, '_').replace(/[^A-Z0-9_-]/g, '');
   const assetOf = (id) => state.assets.find((a) => a.id === id);
-  const save = (id) =>
+  const save = (id, explicitCode = null) =>
     run(async () => {
-      const code = normalize(drafts[id]);
-      if (!code) return;
-      await api.assignCode(id, code);
+      const code = normalizeCodeInput(explicitCode ?? drafts[id]).replace(/^_+|_+$/g, '');
+      if (!code || !isValidCode(code)) return;
+      const curAsset = assetOf(id);
+      if (curAsset?.productCode === code) {
+        setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
+        return;
+      }
+      await api.assignCode(id, code, gender);
       setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
       await refresh();
     });
-  const assign = (id) => run(async () => { await api.assignCode(id); await refresh(); });
+  const assign = (id) => run(async () => { await api.assignCode(id, null, gender); await refresh(); });
 
   return (
     <div className="stack outfit-codes">
@@ -598,25 +603,26 @@ function OutfitCodes({ ids, backs, onBacks, caption, onCaption, labels = null, i
           if (!a) return null;
           const value = drafts[id] ?? a.productCode ?? '';
           return (
-            <div key={id} className="row outfit-code" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div key={id} className="row outfit-code" style={{ gap: 10, alignItems: 'flex-start', flexWrap: 'wrap' }}>
               <img src={a.url} alt="" className="mini-thumb" title={a.name} />
-              <div className="stack" style={{ gap: 2 }}>
+              <div className="stack" style={{ gap: 4 }}>
                 <small className="muted">{labels?.[i] ? <b>{labels[i]}</b> : `Bộ ${i + 1}`} · {a.name.slice(0, 28)}</small>
                 {isSet && i > 0 && mode !== 'none' && <span className="small muted">cùng bộ với ảnh 1: dùng chung {mode === 'code' ? 'mã' : 'chữ'} của áo</span>}
                 {mode === 'code' && !(isSet && i > 0) && (
-                  <div className="row" style={{ gap: 4 }}>
-                    <input
-                      className="mono"
-                      style={{ width: 120, fontWeight: 700 }}
-                      placeholder="VAY_01"
-                      value={value}
-                      onChange={(e) => setDrafts((d) => ({ ...d, [id]: normalize(e.target.value) }))}
-                      onBlur={() => drafts[id] != null && drafts[id] !== a.productCode && save(id)}
-                      onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
-                      title="Mã dạng LOAI_SO (không dấu, in hoa); rời ô để lưu lên ảnh"
-                    />
-                    {!a.productCode && <button className="small-btn" disabled={busy} onClick={() => assign(id)} title="Server cấp mã tiếp theo theo loại sản phẩm">Cấp mã</button>}
-                  </div>
+                  <SmartProductCodeField
+                    compact
+                    gender={gender}
+                    codeIndex={state.codeIndex}
+                    assetId={id}
+                    initialSavedCode={a.productCode || null}
+                    value={value}
+                    placeholder={gender === 'male' ? 'AOM_01' : 'VAY_01'}
+                    onChange={(v) => setDrafts((d) => ({ ...d, [id]: v }))}
+                    onCommit={(c) => save(id, c)}
+                    rightSlot={!a.productCode && (
+                      <button type="button" className="small-btn" disabled={busy} onClick={() => assign(id)} title="Server cấp mã tiếp theo theo loại sản phẩm">Cấp mã</button>
+                    )}
+                  />
                 )}
                 {mode === 'text' && !(isSet && i > 0) && (
                   <input
@@ -1147,14 +1153,26 @@ function PreviewGallery({ run: r, jobs, refresh }) {
 }
 
 // ---------- Mã & sản phẩm (Ảnh model mặc đồ): nhiều font chữ ký kiểu Laurel + khung hoa lá / không khung + Excel ----------
-const normalizeCodeInput = (v) =>
-  String(v || '')
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .replace(/[đĐ]/g, 'D')
-    .toUpperCase()
-    .replace(/[\s.]+/g, '_')
-    .replace(/[^A-Z0-9_-]/g, '');
-const isValidCode = (c) => /^[A-Z0-9]+(?:_[A-Z0-9-]+)+$/.test(c || '');
+// Giá & Hoa hồng luôn là số nguyên dương (không dấu chấm, phẩy, số âm hay 0)
+const parsePositiveInt = (raw) => {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number') {
+    const n = Math.round(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  const s = String(raw).trim();
+  if (!s || s.startsWith('-')) return null;
+  const digits = s.replace(/\D/g, '').replace(/^0+/, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+const INT_NAV_KEYS = new Set(['Backspace', 'Delete', 'Tab', 'Enter', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+const handlePositiveIntKeyDown = (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || INT_NAV_KEYS.has(e.key) || /^[0-9]$/.test(e.key)) return;
+  e.preventDefault();
+};
 
 function badgeDisplayText(row, codeVal, showSlotPrefix) {
   const cleanCode = codeVal || '';
@@ -1300,6 +1318,7 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
   const [uploadedLogos, setUploadedLogos] = useState({});
   const [fontTick, setFontTick] = useState(0);
   const [activeKey, setActiveKey] = useState(null);
+  const [codeIndex, setCodeIndex] = useState({ catalog: [], prefixes: [], codeOwners: {} });
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -1319,7 +1338,8 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
       .then((d) => {
         if (!alive) return;
         setFrame(d.frame);
-        setRows(d.rows);
+        setRows((d.rows || []).map((x) => ({ ...x, initialSavedCode: x.codeSaved ? x.code : null })));
+        if (d.codeIndex) setCodeIndex(d.codeIndex);
         if (d.badgePrefs?.style) setBadgeStyle(d.badgePrefs.style);
         if (d.badgePrefs?.frame) setBadgeFrame(d.badgePrefs.frame);
         if (d.badgePrefs?.tone) setBadgeTone(d.badgePrefs.tone);
@@ -1378,7 +1398,11 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
   useEffect(() => {
     if (!rows || dirty) return;
     let alive = true;
-    api.runProducts(r.id).then((d) => { if (alive) setRows(d.rows); }).catch(() => {});
+    api.runProducts(r.id).then((d) => {
+      if (!alive) return;
+      setRows((d.rows || []).map((x) => ({ ...x, initialSavedCode: x.codeSaved ? x.code : null })));
+      if (d.codeIndex) setCodeIndex(d.codeIndex);
+    }).catch(() => {});
     return () => { alive = false; };
   }, [codedSig]);
 
@@ -1414,17 +1438,23 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
     setDirty(true);
   };
 
+  const codeOf = (row) => normalizeCodeInput(row.code).replace(/^_+|_+$/g, '');
+  const takenCodesForRow = (row) =>
+    new Set(
+      (rows || [])
+        .filter((x) => x.key !== row.key && (!row.assetId || x.assetId !== row.assetId))
+        .map((x) => codeOf(x))
+        .filter(Boolean),
+    );
+
   const resuggest = (row) =>
     run(async () => {
-      const taken = rows
-        .filter((x) => x.key !== row.key && (!row.assetId || x.assetId !== row.assetId))
-        .map((x) => x.code)
-        .filter(Boolean);
-      const { code } = await api.suggestProductCode(row.name, taken);
+      const taken = [...takenCodesForRow(row)];
+      const prefix = extractPrefixFromInput(row.code || '');
+      const { code } = await api.suggestProductCode(row.name, taken, prefix, isMale ? 'male' : 'female');
       update(row.key, { code });
     });
 
-  const codeOf = (row) => normalizeCodeInput(row.code).replace(/^_+|_+$/g, '');
   // Chỉ báo trùng mã khi 2 SẢN PHẨM KHÁC NHAU đặt cùng 1 mã (Mix & Match cùng assetId dùng chung mã là hợp lệ!)
   const dupCodes = useMemo(() => {
     if (!rows) return new Set();
@@ -1440,7 +1470,17 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
     return dups;
   }, [rows]);
 
-  const badCode = (row) => { const c = codeOf(row); return c && (!isValidCode(c) || dupCodes.has(c)); };
+  const dbAssetConflictOf = (row) => {
+    const c = codeOf(row);
+    if (!c || !isValidCode(c) || c === row.initialSavedCode) return false;
+    const owners = codeIndex?.codeOwners || {};
+    const ownerAsset = owners[c];
+    return !!ownerAsset && (!row.assetId || ownerAsset !== row.assetId);
+  };
+  const badCode = (row) => {
+    const c = codeOf(row);
+    return c && (!isValidCode(c) || dupCodes.has(c) || dbAssetConflictOf(row));
+  };
   const invalid = rows ? rows.filter(badCode).length : 0;
   const withCode = rows ? rows.filter((x) => codeOf(x)).length : 0;
 
@@ -1529,7 +1569,7 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
     run(async () => {
       const res = await api.fetchAssetCommission(row.assetId, true);
       if (!res.ok) throw new Error(res.message || 'Không lấy được hoa hồng');
-      update(row.key, { commission: res.commission, commissionRateText: res.commissionRateText });
+      update(row.key, { commission: parsePositiveInt(res.commission), commissionRateText: res.commissionRateText });
     });
 
   const save = () =>
@@ -1560,7 +1600,8 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
         badgePrefs: { ...badgePrefs, ...(logoPayload ? { brandLogo: logoPayload } : {}) },
         saveBrandLogoDefault: saveLogoDefault,
       });
-      setRows(res.rows);
+      setRows((res.rows || []).map((x) => ({ ...x, initialSavedCode: x.codeSaved ? x.code : null })));
+      if (res.codeIndex) setCodeIndex(res.codeIndex);
       if (res.badgePrefs?.brandLogo) setBrandLogo(res.badgePrefs.brandLogo);
       setDirty(false);
       setSaved({ at: Date.now(), remerge: res.remerge });
@@ -1818,22 +1859,42 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
                     <td>
                       <div className="field-grid">
                         <label>
-                          <span>Mã sản phẩm * (dạng LOAI_SO)</span>
-                          <div className="code-row">
-                            <input
-                              className={'code-input' + (badCode(row) ? ' bad' : '')}
-                              value={row.code || ''}
-                              placeholder={row.suggestedCode}
-                              onFocus={() => setActiveKey(row.key)}
-                              onChange={(e) => update(row.key, { code: normalizeCodeInput(e.target.value) })}
-                            />
-                            <button className="small-btn" disabled={busy} onClick={() => resuggest(row)} title="Gợi ý mã mới">Gợi ý lại</button>
-                          </div>
-                          {badCode(row) && <span className="err small">{dupCodes.has(codeOf(row)) ? 'Mã trùng với sản phẩm khác' : 'Cần dạng LOAI_SO, vd. VAY_01'}</span>}
+                          <span>Mã sản phẩm * (chọn danh mục hoặc gõ tiền tố, vd. AO_)</span>
+                          <SmartProductCodeField
+                            gender={isMale ? 'male' : 'female'}
+                            codeIndex={codeIndex}
+                            takenCodes={takenCodesForRow(row)}
+                            initialSavedCode={row.initialSavedCode}
+                            assetId={row.assetId}
+                            value={row.code || ''}
+                            placeholder={row.suggestedCode}
+                            dupInBatch={dupCodes.has(codeOf(row))}
+                            onFocus={() => setActiveKey(row.key)}
+                            onChange={(next) => update(row.key, { code: next })}
+                            rightSlot={(
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={busy}
+                                onClick={() => resuggest(row)}
+                                title="Gợi ý số +1 mới nhất theo danh mục / tiền tố đang chọn"
+                              >
+                                Gợi ý lại
+                              </button>
+                            )}
+                          />
                         </label>
                         <label>
                           <span>Giá (đ)</span>
-                          <input type="number" min="0" step="1000" value={row.price ?? ''} onChange={(e) => update(row.key, { price: e.target.value === '' ? null : Number(e.target.value) })} />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            placeholder="VD: 224640"
+                            value={row.price ?? ''}
+                            onKeyDown={handlePositiveIntKeyDown}
+                            onChange={(e) => update(row.key, { price: parsePositiveInt(e.target.value) })}
+                          />
                         </label>
                         <label className="full">
                           <span>Tên sản phẩm (xuất ra cột 3 Excel)</span>
@@ -1845,7 +1906,15 @@ function ProductCodeSheet({ run: r, state, refresh, onClose }) {
                             {row.commissionRateText ? ` (${row.commissionRateText})` : ''}
                           </span>
                           <div className="code-row">
-                            <input type="number" min="0" step="100" value={row.commission ?? ''} placeholder="nhập tay hoặc lấy từ Shopee" onChange={(e) => update(row.key, { commission: e.target.value === '' ? null : Number(e.target.value) })} />
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              pattern="[0-9]*"
+                              placeholder="số nguyên dương hoặc lấy từ Shopee"
+                              value={row.commission ?? ''}
+                              onKeyDown={handlePositiveIntKeyDown}
+                              onChange={(e) => update(row.key, { commission: parsePositiveInt(e.target.value) })}
+                            />
                             {row.itemId && row.platform === 'shopee' && (
                               <button className="small-btn" disabled={busy} onClick={() => fetchCommission(row)}>🔄 Lấy hoa hồng</button>
                             )}

@@ -4,7 +4,22 @@ import express from 'express';
 import multer from 'multer';
 import { db, save, DIRS, DATA_DIR, newId, mediaUrl, updateSettings } from './db.js';
 import { probe, cutClip, thumbnail, splitRanges, extractAudio, filmstrip, removeWatermarkVideo, cropImage, concatRanges, concatAudioSegments } from './ffmpeg.js';
-import { createJob, createImportJob, retryJob, recoverJobs, pump, settledHooks, applyFlowVideoToJob } from './queue.js';
+import {
+  createJob,
+  createImportJob,
+  retryJob,
+  cancelJob,
+  recoverJobs,
+  pump,
+  settledHooks,
+  applyFlowVideoToJob,
+  getJobManualInfo,
+  prepareManualInputsDir,
+  openFolderInExplorer,
+  applyManualFileToJob,
+  findLatestDownloadForJob,
+  markDownloadImported,
+} from './queue.js';
 import { publish } from './social.js';
 import * as zernio from './zernio.js';
 import * as flow from './flow.js';
@@ -15,7 +30,7 @@ import { analyzeFashionGarment, generateFashionScenePrompts, DEFAULT_FASHION_SCE
 import { createMerge, rangeOf } from './merge.js';
 import { listWorkflows } from './workflows/index.js';
 import { setWorkflowPrompts, listPromptVersions, rollbackPrompt, currentPrompt } from './promptVersions.js';
-import { assignCode, codeOfAsset, normalizeCode, isValidCode, listCodes, exportText, importText } from './productCodes.js';
+import { assignCode, codeOfAsset, normalizeCode, isValidCode, listCodes, exportText, importText, getCodeIndex } from './productCodes.js';
 import { captionModeOf, cleanCaptionText } from './caption.js';
 import { writeExercisePrompt, GYM_BASE_PROMPT, GYM_REWRITE_PROMPT } from './workflows/video-tap-gym.js';
 import { lookPreviewSpec } from './workflows/video-thoi-trang-khong-voice-nam.js';
@@ -102,15 +117,25 @@ for (const a of db.assets) {
 }
 
 // ---------- Trạng thái tổng ----------
-const viewJob = (j) => ({
-  ...j,
-  range: rangeOf(j),
-  videoUrl: mediaUrl(j.videoPath),
-  imageUrls: (j.imagePaths || []).map(mediaUrl),
-  outputUrl: mediaUrl(j.outputPath),
-  thumbUrl: mediaUrl(j.thumbPath),
-  attempts: j.attempts.map((a) => ({ ...a, outputUrl: mediaUrl(a.outputPath), thumbUrl: mediaUrl(a.thumbPath) })),
-});
+const viewJob = (j) => {
+  let manual = { manualPrompt: j.prompt || '', hasInputs: false, inputCount: 0 };
+  try {
+    manual = getJobManualInfo(j);
+  } catch {}
+  return {
+    ...j,
+    range: rangeOf(j),
+    videoUrl: mediaUrl(j.videoPath),
+    imageUrls: (j.imagePaths || []).map(mediaUrl),
+    outputUrl: mediaUrl(j.outputPath),
+    thumbUrl: mediaUrl(j.thumbPath),
+    manualPrompt: manual.manualPrompt,
+    hasInputs: manual.hasInputs,
+    inputCount: manual.inputCount,
+    flowProjectUrl: db.settings.flowProjectUrl || '',
+    attempts: j.attempts.map((a) => ({ ...a, outputUrl: mediaUrl(a.outputPath), thumbUrl: mediaUrl(a.thumbPath) })),
+  };
+};
 
 app.get('/api/state', (req, res) => {
   syncDiskKols();
@@ -143,6 +168,7 @@ app.get('/api/state', (req, res) => {
     shopBatches: db.shopBatches || [],
     bgRotation: db.bgRotation || {},
     shopeeHistoryCount: (db.shopeeHistory || []).length,
+    codeIndex: getCodeIndex(),
   });
 });
 
@@ -838,7 +864,7 @@ app.post('/api/assets/:id/use', wrap(async (req, res) => {
 // ---------- Mã sản phẩm (in lên video thời trang thay "TODAY'S OUTFIT") ----------
 // Cấp mã cho ảnh (tự động, dùng lại mã của ảnh gốc nếu là ảnh sạch/cắt/mặt sau) hoặc đổi sang mã gõ tay
 app.post('/api/assets/:id/code', wrap(async (req, res) => {
-  const a = assignCode(req.params.id, req.body?.code);
+  const a = assignCode(req.params.id, req.body?.code, { gender: req.body?.gender || null });
   res.json({ ...a, url: mediaUrl(a.path) });
 }));
 app.get('/api/codes', (req, res) => res.json(listCodes()));
@@ -984,14 +1010,18 @@ app.post('/api/assets/:id/commission', wrap(async (req, res) => {
   if (!meta?.itemId || (meta.platform && meta.platform !== 'shopee')) throw new Error('Ảnh này không có itemId Shopee (không bóc từ link Shopee) — nhập hoa hồng tay.');
   const c = await productScraper.fetchCommission('shopee', meta.itemId, { offer: (id) => fetchShopeeOffer(id, { force: !!req.body?.force }) });
   if (c.commission == null) return res.json({ ok: false, message: c.commissionNote, commissionRateText: c.commissionRateText });
-  a.product = { ...meta, commission: c.commission, commissionRateBps: c.commissionRateBps };
+  const commissionInt = Math.round(Number(c.commission));
+  const cleanCommission = Number.isFinite(commissionInt) && commissionInt > 0 ? commissionInt : null;
+  a.product = { ...meta, commission: cleanCommission, commissionRateBps: c.commissionRateBps };
   save();
-  res.json({ ok: true, commission: c.commission, commissionRateBps: c.commissionRateBps, commissionRateText: c.commissionRateText });
+  res.json({ ok: true, commission: cleanCommission, commissionRateBps: c.commissionRateBps, commissionRateText: c.commissionRateText });
 }));
-// Gợi ý mã sản phẩm từ tên theo sổ mã chung (VAY_01…); taken = các mã đang đặt trên giao diện để không gợi ý trùng
+// Gợi ý mã sản phẩm từ tên (hoặc tiền tố người dùng gõ) theo sổ mã chung (VAY_01…); taken = các mã đang đặt trên giao diện để không gợi ý trùng
 app.get('/api/products/suggest-code', wrap(async (req, res) => {
   const taken = new Set(String(req.query.taken || '').split(',').map((s) => normalizeCode(s)).filter(Boolean));
-  res.json({ code: suggestProductCode(String(req.query.title || ''), { taken }) });
+  const prefix = String(req.query.prefix || '').trim();
+  const gender = req.query.gender === 'male' ? 'male' : req.query.gender === 'female' ? 'female' : null;
+  res.json({ code: suggestProductCode(String(req.query.title || ''), { taken, prefix, gender }) });
 }));
 
 // ---------- Tự động chọn KOL (kol-nu / kol-nam) + Xoay vòng bối cảnh + Gom sản phẩm Shop Shopee ----------
@@ -1167,12 +1197,75 @@ app.post('/api/jobs/:id/retry', wrap(async (req, res) => {
   res.json(viewJob(retryJob(job, req.body || {})));
 }));
 
+app.post('/api/jobs/:id/cancel', wrap(async (req, res) => {
+  const job = cancelJob(req.params.id, String(req.body?.reason || '').trim() || 'Đã huỷ theo yêu cầu.');
+  if (!job) throw new Error('Không tìm thấy job');
+  res.json(viewJob(job));
+}));
+
 // Tải video mới nhất từ Flow về và gán hoàn thành cho job
 app.post('/api/jobs/:id/import-flow', wrap(async (req, res) => {
   const job = db.jobs.find((j) => j.id === req.params.id);
   if (!job) throw new Error('Không tìm thấy job');
   const updated = await applyFlowVideoToJob(job);
   res.json(viewJob(updated));
+}));
+
+// Mở thư mục tạm chứa ảnh đầu vào đánh số 01..N + file 00_PROMPT_DAN_THANG.txt trong Explorer
+app.post('/api/jobs/:id/open-inputs', wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) throw new Error('Không tìm thấy job');
+  const prep = prepareManualInputsDir(job);
+  const opened = openFolderInExplorer(prep.folder);
+  res.json({
+    ok: true,
+    opened,
+    folder: prep.folder,
+    files: prep.files.map((f) => path.basename(f)),
+    inputCount: prep.inputCount,
+    manualPrompt: prep.manualPrompt,
+  });
+}));
+
+// Nạp trực tiếp file ảnh/video kết quả do người dùng tải hoặc kéo thả vào thẻ job
+app.post('/api/jobs/:id/manual-result', upload.single('file'), wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) {
+    rm(req.file?.path);
+    throw new Error('Không tìm thấy job');
+  }
+  if (!req.file?.path) throw new Error('Vui lòng chọn hoặc kéo thả 1 file ảnh/video kết quả');
+  try {
+    const updated = await applyManualFileToJob(job, req.file.path, {
+      note: `Nạp thủ công: ${req.file.originalname || path.basename(req.file.path)}`,
+      source: 'manual-upload',
+    });
+    res.json(viewJob(updated));
+  } finally {
+    rm(req.file.path);
+  }
+}));
+
+// Tự tìm file ảnh/video mới nhất trong thư mục Downloads (15 phút gần nhất, chưa từng nạp) và gán cho job
+app.post('/api/jobs/:id/import-downloads', wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) throw new Error('Không tìm thấy job');
+  const found = findLatestDownloadForJob(job, {
+    maxAgeMs: Number(req.body?.maxAgeMs) || 15 * 60 * 1000,
+  });
+  if (!found) {
+    const kindLabel = job.type === 'image' ? 'ảnh (.png/.jpg/.webp)' : 'video (.mp4/.mov/.webm)';
+    throw new Error(`Không thấy file ${kindLabel} mới nào trong thư mục Downloads (15 phút gần đây) chưa được nạp.`);
+  }
+  const updated = await applyManualFileToJob(job, found.path, {
+    note: `Lấy từ Downloads: ${found.name}`,
+    source: 'manual-downloads',
+  });
+  markDownloadImported(found.fingerprint);
+  res.json({
+    job: viewJob(updated),
+    importedFile: found.name,
+  });
 }));
 
 // Chọn 1 trong các lần tạo làm kết quả chính của job
@@ -1361,6 +1454,7 @@ const findProductRun = (id) => {
 app.get('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
   const dfltLogo = defaultBrandLogoPrefs();
+  const gender = run.workflow === 'anh-model-nam' ? 'male' : 'female';
   res.json({
     mode: productInputsOf(run.workflow).mode,
     rows: buildProductRows(run),
@@ -1369,12 +1463,14 @@ app.get('/api/runs/:id/products', wrap(async (req, res) => {
     badgePrefs: badgePrefsOf(run),
     brandLogoDefaultSaved: !!db.settings.lookbookBrandLogo,
     brandLogoDefaults: dfltLogo,
+    codeIndex: getCodeIndex({ gender }),
   });
 }));
 // Lưu mã / tên / giá / mô tả / ảnh chính / khung mã / logo thương hiệu -> mã, vị trí hoặc logo đổi so với ảnh đã in thì in lại
 // (anh-model.js stage 'badge'); remerge = true khi có bước phải làm lại
 app.put('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
+  const gender = run.workflow === 'anh-model-nam' ? 'male' : 'female';
   const rows = saveRunProducts(run, req.body?.products, {
     badgePrefs: req.body?.badgePrefs || null,
     saveBrandLogoDefault: !!req.body?.saveBrandLogoDefault,
@@ -1386,6 +1482,7 @@ app.put('/api/runs/:id/products', wrap(async (req, res) => {
     badgePrefs: badgePrefsOf(run),
     brandLogoDefaultSaved: !!db.settings.lookbookBrandLogo,
     run: viewRun(run),
+    codeIndex: getCodeIndex({ gender }),
   });
 }));
 // Excel theo hợp đồng DiamondShop; body { products } (tuỳ chọn) = dữ liệu đang sửa trên giao diện để xuất thử mà chưa lưu

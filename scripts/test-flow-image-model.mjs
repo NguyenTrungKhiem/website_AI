@@ -23,6 +23,7 @@ const {
   readImageDimensions,
   meetsImageQuality,
   disableChromeDownloadPrompt,
+  TILE,
 } = await import('../server/flow.js');
 
 try {
@@ -178,6 +179,10 @@ try {
   assert.equal(patched.download.default_directory, 'C:\\temp\\dl');
   assert.equal(patched.download.keep_flag, 1);
   assert.equal(patched.profile.name, 'Tester');
+
+  // 10. TILE phải loại trừ thanh lọc Media filters (.filter-capsule) để before.above không lệch +1
+  assert.ok(TILE.includes(':not(.filter-capsule)'), 'TILE phải loại trừ .filter-capsule');
+  assert.ok(TILE.includes('Media filters'), 'TILE phải loại trừ Media filters');
 
   console.log('✓ Test flowImageModel & Nano Banana 3 selector: PASS');
 } finally {

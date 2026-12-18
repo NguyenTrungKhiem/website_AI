@@ -21,7 +21,7 @@ import { MODEL_OUTFIT_SLOTS, SLOT_ORDER } from './workflows/anh-model-schema.js'
 import { db, save, DIRS, mediaUrl } from './db.js';
 import { imageThumb, probe, overlayBadges } from './ffmpeg.js';
 import { plainDescription } from './productScraper.js';
-import { normalizeCode, isValidCode, prefixFor, nextCode, codeOfAsset, assignCode } from './productCodes.js';
+import { normalizeCode, isValidCode, prefixFor, nextCode, nextCodeForPrefix, normalizePrefix, codeOfAsset, assignCode } from './productCodes.js';
 import { WORKFLOWS } from './workflows/index.js';
 
 // ---------- File Excel: 6 cột, đúng thứ tự ----------
@@ -227,12 +227,21 @@ export const shopeeProductUrl = (shopId, itemId) =>
   shopId && itemId && /^\d+$/.test(String(shopId)) && /^\d+$/.test(String(itemId)) ? `https://shopee.vn/product/${shopId}/${itemId}` : null;
 
 const str = (v, max = 300) => (v == null ? '' : String(v).trim().slice(0, max));
-// Số nguyên không âm; chuỗi "259.000" / "259,000đ" -> 259000 (dấu chấm/phẩy là ngăn hàng nghìn)
-const int = (v) => {
+// Số nguyên dương (> 0); chuỗi "224.640đ" / "224,640" -> 224640 (bỏ chấm/phẩy), 0 hoặc số âm -> null
+export const posInt = (v) => {
   if (v === '' || v == null) return null;
-  const n = typeof v === 'number' ? Math.round(v) : Number(String(v).replace(/\D/g, ''));
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  if (typeof v === 'number') {
+    const n = Math.round(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  const raw = String(v).trim();
+  if (!raw || raw.startsWith('-')) return null;
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n : null;
 };
+const int = posInt;
 const num = (v, dflt) => (Number.isFinite(Number(v)) && v !== '' && v !== null ? Number(v) : dflt);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const r3 = (v, d) => Math.round((Number.isFinite(Number(v)) ? Number(v) : d) * 1000) / 1000;
@@ -256,10 +265,9 @@ const bumpCode = (c) => c.replace(/(\d+)$/, (m) => String(Number(m) + 1).padStar
  * trong sổ mã + 1; bỏ qua các mã trong `taken` (mã các dòng khác đang đặt trên giao diện, chưa lưu). KHÔNG ghi gì vào sổ —
  * mã chỉ được cấp cho ảnh khi lưu (saveRunProducts -> assignCode).
  */
-export function suggestProductCode(title, { taken = new Set() } = {}) {
-  let c = nextCode(prefixFor(title));
-  while (taken.has(c)) c = bumpCode(c);
-  return c;
+export function suggestProductCode(title, { taken = new Set(), prefix = '', gender = null } = {}) {
+  const p = normalizePrefix(prefix) || prefixFor(title, { gender });
+  return nextCodeForPrefix(p, taken);
 }
 
 // ---------- Nguồn sản phẩm của quy trình ----------
@@ -447,6 +455,7 @@ export function productItemsOf(run) {
 export function buildProductRows(run, { override = null } = {}) {
   const pi = productInputsOf(run.workflow);
   if (!pi) return [];
+  const gender = run.workflow === 'anh-model-nam' ? 'male' : run.workflow === 'anh-model' ? 'female' : null;
   const wfName = WORKFLOWS[run.workflow]?.name || run.workflow;
   const modelAsset = run.inputs?.model ? db.assets.find((a) => a.id === run.inputs.model) : null;
   const modelName = cleanAssetName(modelAsset?.name) || 'model';
@@ -468,7 +477,7 @@ export function buildProductRows(run, { override = null } = {}) {
     const assetCode = asset ? codeOfAsset(asset.id) : null;
     const sharedCode = item.assetId ? assetToCode.get(item.assetId) : null;
     const savedCode = sanitizeCode(s.code) || assetCode || sanitizeCode(meta?.code) || sharedCode;
-    const suggestedCode = savedCode || suggestProductCode(name, { taken });
+    const suggestedCode = savedCode || suggestProductCode(name, { taken, gender });
     const code = savedCode || suggestedCode;
     taken.add(code);
     if (item.assetId && code) assetToCode.set(item.assetId, code);
@@ -490,7 +499,7 @@ export function buildProductRows(run, { override = null } = {}) {
     // Ảnh xuất Excel (cột "Ảnh", đúng 1 ảnh đã render): bản đã in mã -> ảnh kết quả; chưa render -> không có
     const renderPath = exists(codedPath) ? codedPath : exists(out?.outputPath) ? out.outputPath : null;
     // Hoa hồng: người dùng sửa trong bảng (null = chưa sửa) -> metadata lúc bóc link
-    const commission = s.commission === undefined || s.commission === null ? meta?.commission ?? null : int(s.commission);
+    const commission = s.commission === undefined || s.commission === null ? posInt(meta?.commission) : posInt(s.commission);
     // Link Shopee Aff: đang sửa / đã lưu -> link Aff gốc gắn lúc bóc tách (kế thừa qua fromAssetId) -> link chuẩn / url gốc
     const affiliateUrl = s.affiliateUrl !== undefined && s.affiliateUrl !== null
       ? str(s.affiliateUrl, 2000)
@@ -512,7 +521,7 @@ export function buildProductRows(run, { override = null } = {}) {
       codeSaved: !!savedCode,
       suggestedCode,
       name,
-      price: int(s.price) ?? meta?.price ?? null,
+      price: posInt(s.price) ?? posInt(meta?.price) ?? null,
       description: plainDescription(s.description ?? meta?.description ?? ''),
       commission,
       commissionRateBps: meta?.commissionRateBps ?? null,
@@ -755,9 +764,9 @@ export function saveRunProducts(run, products, { badgePrefs = null, saveBrandLog
     const entry = {
       code: code || null,
       name: str(p.name, 200) || prev.name || null,
-      price: p.price === undefined ? prev.price ?? null : int(p.price),
+      price: p.price === undefined ? posInt(prev.price) : posInt(p.price),
       description: p.description === undefined ? prev.description ?? null : plainDescription(p.description),
-      commission: p.commission === undefined ? prev.commission ?? null : int(p.commission),
+      commission: p.commission === undefined ? posInt(prev.commission) : posInt(p.commission),
       affiliateUrl: p.affiliateUrl === undefined ? prev.affiliateUrl ?? null : (str(p.affiliateUrl, 2000) || ''),
       badge: { ...dflt, ...(prev.badge || {}) },
       coded: prev.coded || null,
@@ -898,7 +907,6 @@ export async function buildWorkbook(rows, { thumbnails = true, baseUrl = DEFAULT
     cell.border = { bottom: { style: 'thin', color: { argb: 'FF9AA3B5' } } };
   });
 
-  const money = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.round(Number(v)) : null);
   const base = String(baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
   const exportedSku = new Set();
   for (const r of rows) {
@@ -911,12 +919,12 @@ export async function buildWorkbook(rows, { thumbnails = true, baseUrl = DEFAULT
     const renderName = r.renderName || (r.renderPath ? path.basename(r.renderPath) : '');
     const productName = str(r.name, 200);
     const affLink = str(r.affiliateUrl ?? r.shopeeUrl, 2000);
-    const row = ws.addRow([r.code || '', money(r.price), productName, renderName, money(r.commission), affLink]);
+    const row = ws.addRow([r.code || '', posInt(r.price), productName, renderName, posInt(r.commission), affLink]);
     row.height = ROW_HEIGHT_PT;
     row.alignment = { vertical: 'top', wrapText: true };
     for (const col of [2, 5]) {
       const c = row.getCell(col);
-      c.numFmt = '#,##0';
+      c.numFmt = '0';
       c.alignment = { vertical: 'top', horizontal: 'right' };
     }
     const imgCell = row.getCell(IMAGE_COL + 1);

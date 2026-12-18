@@ -999,6 +999,7 @@ export function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter
   const isWorking = (j) => j && (j.status === 'running' || j.status === 'queued');
   const curAssetId = assetIdOf(cur);
   const curJob = curAssetId ? jobOf(curAssetId) : null;
+  const blockingJob = curJob?.status === 'queued' ? jobs.find((j) => j.status === 'running' && j.id !== curJob.id) : null;
   const pending = Object.keys(srcNo).map((aId) => ({ aId, job: jobOf(aId) })).filter(({ job }) => isWorking(job));
   const viewing = viewId ? results.find((r) => r.id === viewId) : null;
 
@@ -1085,11 +1086,33 @@ export function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter
             </div>
           )}
           {isWorking(curJob) && (
-            <div className="row between" style={{ alignItems: 'center' }}>
-              <small className="muted">⏳ {curJob.attempts?.at(-1)?.progress || 'Đang chờ đến lượt…'}</small>
-              <button className="small-btn" disabled={busy} onClick={() => importFromFlow()} title="Lấy ngay kết quả Flow đã tạo về">
-                📥 Lấy từ Flow
-              </button>
+            <div className="row between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+              <small className="muted">
+                ⏳ {curJob.attempts?.at(-1)?.progress || (blockingJob ? `Đang chờ đến lượt (đang chạy: ${blockingJob.videoLabel})…` : 'Đang chờ đến lượt…')}
+              </small>
+              <div className="row" style={{ gap: '6px' }}>
+                <button className="small-btn" disabled={busy} onClick={() => importFromFlow()} title="Lấy ngay kết quả Flow đã tạo về">
+                  📥 Lấy từ Flow
+                </button>
+                {blockingJob && (
+                  <button
+                    className="small-btn"
+                    disabled={busy}
+                    onClick={() => run(async () => { await api.cancelJob(blockingJob.id); await refresh(); })}
+                    title={`Huỷ job đang kẹt trước đó (${blockingJob.videoLabel}) để đẩy job này chạy ngay`}
+                  >
+                    ✕ Huỷ job đang kẹt
+                  </button>
+                )}
+                <button
+                  className="small-btn"
+                  disabled={busy}
+                  onClick={() => run(async () => { await api.cancelJob(curJob.id); await refresh(); })}
+                  title="Huỷ job đang chạy / chờ này"
+                >
+                  ✕ Huỷ
+                </button>
+              </div>
             </div>
           )}
           {curJob?.status === 'failed' && !isWorking(curJob) && (
@@ -1161,7 +1184,10 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
   const [editing, setEditing] = useState(false);
   const [prompt, setPrompt] = useState(job.prompt);
   const [showPrompt, setShowPrompt] = useState(false);
+  const [promptMode, setPromptMode] = useState('manual');
   const [compare, setCompare] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [manualMsg, setManualMsg] = useState('');
   const { busy, error, run } = useAction();
   const active = job.attempts.find((a) => a.outputPath === job.outputPath);
 
@@ -1172,8 +1198,59 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
       await refresh();
     });
 
+  const manualText = job.manualPrompt || job.attempts.at(-1)?.finalPrompt || job.prompt || '';
+
+  const copyManualPrompt = () => {
+    if (!manualText) return;
+    navigator.clipboard?.writeText(manualText);
+    setManualMsg('✓ Đã copy prompt không @ (dán thẳng vào Flow)');
+    setTimeout(() => setManualMsg(''), 2500);
+  };
+
+  const openInputs = () =>
+    run(async () => {
+      const res = await api.openJobInputs(job.id);
+      setManualMsg(
+        res.inputCount > 0
+          ? `📂 Đã mở thư mục ${res.inputCount} ảnh (01..${String(res.inputCount).padStart(2, '0')}) + prompt`
+          : '📂 Đã mở thư mục chứa file 00_PROMPT_DAN_THANG.txt'
+      );
+    });
+
+  const importDownloads = () =>
+    run(async () => {
+      const res = await api.importJobFromDownloads(job.id);
+      setManualMsg(`📥 Đã nạp từ Downloads: ${res.importedFile}`);
+      await refresh();
+    });
+
+  const handleManualUpload = (file) => {
+    if (!file) return;
+    run(async () => {
+      await api.uploadJobResult(job.id, file);
+      setManualMsg(`📤 Đã nạp kết quả: ${file.name}`);
+      await refresh();
+    });
+  };
+
   return (
-    <div className={'job' + (selected ? ' selected' : '') + (compact ? ' compact' : '')}>
+    <div
+      className={'job' + (selected ? ' selected' : '') + (compact ? ' compact' : '')}
+      style={dragOver ? { outline: '2px dashed #38bdf8', background: 'rgba(56, 189, 248, 0.08)' } : undefined}
+      onDragOver={(e) => {
+        if (job.status === 'running' || job.type === 'import') return;
+        e.preventDefault();
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        if (job.status === 'running' || job.type === 'import') return;
+        e.preventDefault();
+        setDragOver(false);
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handleManualUpload(file);
+      }}
+    >
       {!compact && (
         <div className="job-head">
           {selectable && job.status === 'done' && (
@@ -1251,53 +1328,131 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
           <ConfirmButton armedText="Xoá video này?" onConfirm={() => run(async () => { await api.deleteJob(job.id); await refresh(); })}>Xoá</ConfirmButton>
         </div>
       ) : (
-        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-          <button
-            disabled={busy || job.status === 'running' || job.status === 'queued'}
-            onClick={retry}
-          >
-            🔄 Thử lại
-          </button>
-          <button
-            disabled={busy || job.status === 'running' || job.status === 'queued'}
-            title={job.type === 'image'
-              ? 'Tải ảnh mới nhất đã render xong trong cửa sổ Chrome Google Flow (ô đầu lưới) gán cho ảnh này — dùng khi Flow đã tạo xong mà tải về lỗi'
-              : 'Tải video mới nhất vừa render xong trong cửa sổ Chrome Google Flow gán cho video này'}
-            onClick={() => run(async () => {
-              await api.importFlowJob(job.id);
-              await refresh();
-            })}
-          >
-            📥 Lấy từ Flow
-          </button>
-          <button
-            disabled={job.status === 'running' || job.status === 'queued'}
-            onClick={() => { setPrompt(job.prompt); setEditing(true); }}
-          >
-            ✏️ Sửa prompt
-          </button>
-          {job.videoUrl && job.outputUrl && job.type !== 'image' && (
-            <button className="primary-outline" onClick={() => setCompare(true)} title="Xem video gốc và kết quả cạnh nhau, phát đồng bộ">
-              ⇄ So sánh
-            </button>
-          )}
-          <button className="link" onClick={() => setShowPrompt(!showPrompt)}>
-            {showPrompt ? 'Ẩn prompt' : 'Xem prompt'}
-          </button>
-          <span className="grow" />
-          {!compact && (
-            <ConfirmButton
-              disabled={job.status === 'running'}
-              armedText="Xoá cả video này?"
-              title="Xoá video và mọi lần tạo của nó"
-              onConfirm={() => run(async () => { await api.deleteJob(job.id); await refresh(); })}
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <button
+              disabled={busy || job.status === 'running' || job.status === 'queued'}
+              onClick={retry}
             >
-              Xoá
-            </ConfirmButton>
-          )}
+              🔄 Thử lại
+            </button>
+            {(job.status === 'running' || job.status === 'queued') && (
+              <button
+                disabled={busy}
+                onClick={() => run(async () => { await api.cancelJob(job.id); await refresh(); })}
+                title="Huỷ job đang chạy / chờ để tránh kẹt hàng đợi"
+              >
+                ✕ Huỷ
+              </button>
+            )}
+            <button
+              disabled={busy || job.status === 'running' || job.status === 'queued'}
+              title={job.type === 'image'
+                ? 'Tải ảnh mới nhất đã render xong trong cửa sổ Chrome Google Flow (ô đầu lưới) gán cho ảnh này — dùng khi Flow đã tạo xong mà tải về lỗi'
+                : 'Tải video mới nhất vừa render xong trong cửa sổ Chrome Google Flow gán cho video này'}
+              onClick={() => run(async () => {
+                await api.importFlowJob(job.id);
+                await refresh();
+              })}
+            >
+              📥 Lấy từ Flow
+            </button>
+            <button
+              disabled={job.status === 'running' || job.status === 'queued'}
+              onClick={() => { setPrompt(job.prompt); setEditing(true); }}
+            >
+              ✏️ Sửa prompt
+            </button>
+            {job.videoUrl && job.outputUrl && job.type !== 'image' && (
+              <button className="primary-outline" onClick={() => setCompare(true)} title="Xem video gốc và kết quả cạnh nhau, phát đồng bộ">
+                ⇄ So sánh
+              </button>
+            )}
+            <button className="link" onClick={() => setShowPrompt(!showPrompt)}>
+              {showPrompt ? 'Ẩn prompt' : 'Xem prompt'}
+            </button>
+            <span className="grow" />
+            {!compact && (
+              <ConfirmButton
+                disabled={job.status === 'running'}
+                armedText="Xoá cả video này?"
+                title="Xoá video và mọi lần tạo của nó"
+                onConfirm={() => run(async () => { await api.deleteJob(job.id); await refresh(); })}
+              >
+                Xoá
+              </ConfirmButton>
+            )}
+          </div>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 5, paddingTop: 6, borderTop: '1px dashed rgba(255,255,255,0.12)' }}>
+            <button
+              type="button"
+              disabled={!manualText}
+              onClick={copyManualPrompt}
+              title="Copy prompt đã bỏ thẻ @Image (thay bằng image 1, image 2... + thứ tự ảnh) để dán thẳng vào trình duyệt Flow khác"
+            >
+              📋 Copy prompt (không @)
+            </button>
+            {job.hasInputs && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openInputs}
+                title="Mở thư mục tạm chứa ảnh đánh số 01, 02... để kéo thả đúng thứ tự vào Flow khác"
+              >
+                📂 Mở ảnh 01..{job.inputCount}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy || job.status === 'running'}
+              onClick={importDownloads}
+              title="Tự tìm file ảnh/video mới nhất trong thư mục Downloads (15 phút gần nhất, chưa nạp) và gán cho job này"
+            >
+              📥 Lấy từ Downloads
+            </button>
+            <button
+              type="button"
+              disabled={busy || job.status === 'running'}
+              onClick={() => document.getElementById(`manual-upload-${job.id}`)?.click()}
+              title="Chọn file từ máy (hoặc kéo thả file ảnh/video kết quả trực tiếp vào thẻ này)"
+            >
+              📤 Nạp file
+            </button>
+            <input
+              id={`manual-upload-${job.id}`}
+              type="file"
+              accept={job.type === 'image' ? 'image/*' : 'video/*'}
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) handleManualUpload(file);
+              }}
+            />
+          </div>
         </div>
       )}
-      {showPrompt && <pre className="prompt">{job.attempts.at(-1)?.finalPrompt || job.prompt}</pre>}
+      {manualMsg && <small style={{ color: '#86efac' }}>{manualMsg}</small>}
+      {showPrompt && (() => {
+        const rawP = job.attempts.at(-1)?.finalPrompt || job.prompt || '';
+        const showingManual = promptMode !== 'raw';
+        return (
+          <div className="stack" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <button type="button" className={'small' + (showingManual ? ' primary' : '')} onClick={() => setPromptMode('manual')}>
+                Prompt dán thẳng (không @)
+              </button>
+              <button type="button" className={'small' + (!showingManual ? ' primary' : '')} onClick={() => setPromptMode('raw')}>
+                Prompt gốc (có @Image)
+              </button>
+              <button type="button" className="small" onClick={copyManualPrompt}>
+                📋 Copy bản không @
+              </button>
+            </div>
+            <pre className="prompt">{showingManual ? (manualText || rawP) : rawP}</pre>
+          </div>
+        );
+      })()}
       {compare && <CompareModal job={job} refresh={refresh} onClose={() => setCompare(false)} />}
       {error && <div className="err">{error}</div>}
     </div>
@@ -1365,5 +1520,342 @@ export function PromptVersionPicker({ wfId, promptKey, reload, onRestored }) {
       )}
       {error && <span className="err small">{error}</span>}
     </span>
+  );
+}
+
+// ---------- Bộ nhập Mã sản phẩm thông minh: chọn danh mục (Nữ / Nam / Chung) tự gắn số +1 & gợi ý khi gõ tiền tố ----------
+export const normalizeCodeInput = (v) =>
+  String(v || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .toUpperCase()
+    .replace(/[\s.]+/g, '_')
+    .replace(/[^A-Z0-9_-]/g, '');
+
+export const isValidCode = (c) => /^[A-Z0-9]+(?:_[A-Z0-9-]+)+$/.test(c || '');
+
+export const extractPrefixFromInput = (raw) =>
+  normalizeCodeInput(raw).replace(/_\d+$/, '').replace(/^_+|_+$/g, '');
+
+export function computeNextForPrefix(prefix, codeIndex, takenSet = null) {
+  const cleanPrefix = extractPrefixFromInput(prefix);
+  if (!cleanPrefix) return { prefix: '', nextCode: '', latestCode: null, count: 0 };
+  const owners = codeIndex?.codeOwners || {};
+  const list = codeIndex?.catalog?.length ? codeIndex.catalog : (codeIndex?.prefixes || []);
+  const entry = list.find((p) => p.prefix === cleanPrefix)
+    || (codeIndex?.prefixes || []).find((p) => p.prefix === cleanPrefix);
+  let max = entry?.max || 0;
+  let pad = entry?.pad || 2;
+  let latestCode = entry?.latestCode || null;
+  const count = entry?.count || 0;
+
+  for (const c of takenSet || []) {
+    const m = String(c).match(/^(.+)_(\d+)$/);
+    if (m && m[1] === cleanPrefix) {
+      const n = Number(m[2]);
+      if (n >= max) {
+        max = n;
+        latestCode = c;
+      }
+      pad = Math.max(pad, m[2].length);
+    }
+  }
+  let nextNum = max + 1;
+  while (true) {
+    const cand = `${cleanPrefix}_${String(nextNum).padStart(pad, '0')}`;
+    if (!Object.prototype.hasOwnProperty.call(owners, cand) && !(takenSet && takenSet.has(cand))) {
+      return { prefix: cleanPrefix, nextCode: cand, latestCode, count };
+    }
+    nextNum += 1;
+  }
+}
+
+export function catalogGroupsForGender(codeIndex, gender = 'female', takenSet = null, currentCode = '') {
+  const wantGender = gender === 'male' ? 'male' : 'female';
+  const catalog = codeIndex?.catalog || [];
+  const allPrefixes = codeIndex?.prefixes || [];
+  const enrich = (item) => ({ ...item, ...computeNextForPrefix(item.prefix, codeIndex, takenSet) });
+
+  const primary = catalog.filter((c) => c.gender === wantGender).map(enrich);
+  const general = catalog.filter((c) => c.gender === 'general').map(enrich);
+  const knownSet = new Set([...primary, ...general].map((c) => c.prefix));
+
+  const extraMap = new Map();
+  for (const p of allPrefixes) {
+    if (p.gender === 'extra' && !knownSet.has(p.prefix)) {
+      extraMap.set(p.prefix, enrich(p));
+    }
+  }
+  const curPrefix = extractPrefixFromInput(currentCode || '');
+  if (curPrefix && !knownSet.has(curPrefix) && !extraMap.has(curPrefix)) {
+    const fromAll = allPrefixes.find((p) => p.prefix === curPrefix);
+    extraMap.set(
+      curPrefix,
+      enrich(fromAll || { prefix: curPrefix, label: curPrefix, category: curPrefix, gender: 'extra' }),
+    );
+  }
+  const extra = [...extraMap.values()];
+  return { primary, general, extra, all: [...primary, ...general, ...extra] };
+}
+
+export function buildCodeSuggestions(value, codeIndex, gender = 'female', takenSet = null) {
+  const groups = catalogGroupsForGender(codeIndex, gender, takenSet, value);
+  const rawNorm = normalizeCodeInput(value || '').replace(/^_+|_+$/g, '');
+  const typedPrefix = extractPrefixFromInput(value || '');
+  const isComplete = isValidCode(rawNorm);
+
+  let ordered = [];
+  if (!typedPrefix || isComplete) {
+    const current = groups.all.filter((p) => p.prefix === typedPrefix);
+    const others = groups.all.filter((p) => p.prefix !== typedPrefix);
+    ordered = [...current, ...others];
+  } else {
+    const exact = groups.all.filter((p) => p.prefix === typedPrefix);
+    const starts = groups.all.filter((p) => p.prefix !== typedPrefix && p.prefix.startsWith(typedPrefix));
+    const contains = groups.all.filter(
+      (p) => p.prefix !== typedPrefix && !p.prefix.startsWith(typedPrefix) && p.prefix.includes(typedPrefix),
+    );
+    ordered = [...exact, ...starts, ...contains];
+    if (typedPrefix.length >= 2 && !exact.length) {
+      ordered.unshift({
+        prefix: typedPrefix,
+        label: 'Tiền tố mới',
+        ...computeNextForPrefix(typedPrefix, codeIndex, takenSet),
+        isNew: true,
+      });
+    }
+  }
+  return ordered.slice(0, 12);
+}
+
+/**
+ * Ô nhập Mã sản phẩm kèm `<select>` chọn danh mục (chia Nam / Nữ + Chung) tự tính số +1 mới nhất,
+ * và dropdown gợi ý tức thì khi gõ tiền tố (vd. gõ `AO_` khi đã có `AO_10` -> gợi ý `AO_11`).
+ */
+export function SmartProductCodeField({
+  value = '',
+  onChange,
+  onCommit,
+  gender = 'female',
+  codeIndex = null,
+  takenCodes = null,
+  initialSavedCode = null,
+  assetId = null,
+  placeholder = '',
+  disabled = false,
+  compact = false,
+  rightSlot = null,
+  dupInBatch = false,
+  onFocus,
+}) {
+  const [open, setOpen] = useState(false);
+  const [suggestIdx, setSuggestIdx] = useState(0);
+  const lastNavigatedRef = useRef(false);
+
+  const cleanVal = normalizeCodeInput(value || '').replace(/^_+|_+$/g, '');
+  const typedPrefix = extractPrefixFromInput(value || '');
+  const valid = isValidCode(cleanVal);
+  const groups = catalogGroupsForGender(codeIndex, gender, takenCodes, value);
+  const suggestions = open ? buildCodeSuggestions(value, codeIndex, gender, takenCodes) : [];
+  const quickNext = computeNextForPrefix(typedPrefix || placeholder || 'SP', codeIndex, takenCodes);
+  const selectedCategoryPrefix = groups.all.some((g) => g.prefix === typedPrefix) ? typedPrefix : '';
+
+  const owners = codeIndex?.codeOwners || {};
+  const isDbAssetConflict = !!(
+    cleanVal &&
+    valid &&
+    cleanVal !== initialSavedCode &&
+    owners[cleanVal] &&
+    (!assetId || owners[cleanVal] !== assetId)
+  );
+  const isImportedWarn = !!(
+    cleanVal &&
+    valid &&
+    cleanVal !== initialSavedCode &&
+    !isDbAssetConflict &&
+    Object.prototype.hasOwnProperty.call(owners, cleanVal)
+  );
+  const isBad = !!(cleanVal && (!valid || dupInBatch || isDbAssetConflict));
+
+  const pickCode = (nextCode, shouldCommit = true) => {
+    if (!nextCode) return;
+    onChange?.(nextCode);
+    if (shouldCommit) onCommit?.(nextCode);
+    setOpen(false);
+    setSuggestIdx(0);
+    lastNavigatedRef.current = false;
+  };
+
+  return (
+    <div className={'code-field' + (compact ? ' compact' : '')}>
+      <div className="code-cat-row">
+        <select
+          className="code-cat-select"
+          disabled={disabled}
+          value={selectedCategoryPrefix}
+          onChange={(e) => {
+            const p = e.target.value;
+            if (!p) return;
+            const picked = computeNextForPrefix(p, codeIndex, takenCodes);
+            if (picked.nextCode) pickCode(picked.nextCode, true);
+          }}
+          title={gender === 'male'
+            ? 'Chọn danh mục Nam để tự gắn mã +1 mới nhất'
+            : 'Chọn danh mục Nữ để tự gắn mã +1 mới nhất'}
+        >
+          <option value="">-- Chọn danh mục ({gender === 'male' ? 'Nam' : 'Nữ'}) --</option>
+          <optgroup label={gender === 'male' ? '👨 Danh mục Nam' : '👩 Danh mục Nữ'}>
+            {groups.primary.map((c) => (
+              <option key={c.prefix} value={c.prefix}>
+                {c.label} ({c.prefix}_) → {c.nextCode}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="📦 Danh mục chung">
+            {groups.general.map((c) => (
+              <option key={c.prefix} value={c.prefix}>
+                {c.label} ({c.prefix}_) → {c.nextCode}
+              </option>
+            ))}
+          </optgroup>
+          {groups.extra.length > 0 && (
+            <optgroup label="🏷️ Tiền tố khác trong sổ">
+              {groups.extra.map((c) => (
+                <option key={c.prefix} value={c.prefix}>
+                  {c.label} ({c.prefix}_) → {c.nextCode}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </div>
+
+      <div className="code-row">
+        <input
+          className={'code-input' + (isBad ? ' bad' : '')}
+          value={value || ''}
+          placeholder={placeholder || quickNext.nextCode || (gender === 'male' ? 'AOM_01' : 'VAY_01')}
+          disabled={disabled}
+          autoComplete="off"
+          onFocus={(e) => {
+            onFocus?.(e);
+            setOpen(true);
+            setSuggestIdx(0);
+            lastNavigatedRef.current = false;
+          }}
+          onBlur={() => {
+            setOpen(false);
+            if (onCommit && cleanVal && valid && cleanVal !== (initialSavedCode || '')) {
+              onCommit(cleanVal);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown' && suggestions.length) {
+              e.preventDefault();
+              setOpen(true);
+              lastNavigatedRef.current = true;
+              setSuggestIdx((i) => (i + 1) % suggestions.length);
+            } else if (e.key === 'ArrowUp' && suggestions.length) {
+              e.preventDefault();
+              setOpen(true);
+              lastNavigatedRef.current = true;
+              setSuggestIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+            } else if (e.key === 'Enter') {
+              if (open && suggestions.length && (!valid || lastNavigatedRef.current)) {
+                e.preventDefault();
+                const picked = suggestions[Math.min(suggestIdx, suggestions.length - 1)];
+                if (picked?.nextCode) pickCode(picked.nextCode, true);
+              } else if (onCommit) {
+                e.currentTarget.blur();
+              }
+            } else if (e.key === 'Tab' && !e.shiftKey && value && !valid && suggestions.length) {
+              const picked = suggestions[0];
+              if (picked?.nextCode) pickCode(picked.nextCode, true);
+            } else if (e.key === 'Escape') {
+              setOpen(false);
+            }
+          }}
+          onChange={(e) => {
+            onChange?.(normalizeCodeInput(e.target.value));
+            setOpen(true);
+            setSuggestIdx(0);
+            lastNavigatedRef.current = false;
+          }}
+          title="Chọn danh mục ở trên hoặc gõ tiền tố (vd. AO_) rồi nhấn Tab/Enter để tự gắn số +1"
+        />
+        {rightSlot}
+      </div>
+
+      {open && suggestions.length > 0 && (
+        <div className="code-suggest-menu" role="listbox" aria-label="Gợi ý mã sản phẩm tiếp theo">
+          {suggestions.map((sg, si) => (
+            <button
+              key={sg.prefix}
+              type="button"
+              className={'code-suggest-item' + (si === Math.min(suggestIdx, suggestions.length - 1) ? ' active' : '')}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pickCode(sg.nextCode, true);
+              }}
+            >
+              <span>
+                <span className="code-suggest-code">{sg.nextCode}</span>
+                {sg.label && sg.label !== sg.prefix && (
+                  <span className="code-suggest-cat"> · {sg.label}</span>
+                )}
+              </span>
+              <span className="code-suggest-meta">
+                {sg.latestCode ? `sau ${sg.latestCode}` : sg.isNew ? 'tiền tố mới · từ 01' : 'chưa có · từ 01'}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {isBad && (
+        <div className="stack" style={{ gap: 2 }}>
+          <span className="err small">
+            {dupInBatch
+              ? 'Mã trùng với sản phẩm khác trong bảng'
+              : isDbAssetConflict
+                ? `Mã ${cleanVal} đã thuộc ảnh khác trong sổ mã`
+                : 'Cần dạng LOAI_SO, vd. AO_01 (hoặc chọn danh mục ở trên)'}
+          </span>
+          {quickNext.nextCode && (
+            <div>
+              <button
+                type="button"
+                className="code-quick-btn"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickCode(quickNext.nextCode, true);
+                }}
+              >
+                → Dùng {quickNext.nextCode}
+                {quickNext.latestCode ? ` (sau ${quickNext.latestCode})` : ''}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {isImportedWarn && quickNext.nextCode && (
+        <div className="stack" style={{ gap: 2 }}>
+          <span className="warn-text">Mã {cleanVal} đã có trong sổ mã nhập vào</span>
+          <div>
+            <button
+              type="button"
+              className="code-quick-btn"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pickCode(quickNext.nextCode, true);
+              }}
+            >
+              → Dùng {quickNext.nextCode}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

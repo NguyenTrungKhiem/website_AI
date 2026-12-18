@@ -1,13 +1,16 @@
 // Hàng đợi job tạo video/ảnh: chạy lần lượt từng job (Flow chỉ có 1 cửa sổ trình duyệt).
 // Loại job: motion (thay người + sản phẩm), background (thay bối cảnh video), image (sinh ảnh, vd. bối cảnh mới).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { db, save, DIRS, newId } from './db.js';
 import { buildMotionPrompt, buildBackgroundPrompt, fillTemplate } from './prompts.js';
 import * as flow from './flow.js';
 import { thumbnail, imageThumb } from './ffmpeg.js';
 
 const running = new Set();
+const importedDownloadFingerprints = new Set();
 // Được gọi mỗi khi 1 job xong/lỗi (quy trình tự động dùng để chuyển bước)
 export const settledHooks = [];
 
@@ -349,4 +352,260 @@ export function recoverJobs() {
     }
   }
   pump();
+}
+
+// ---------- Bộ công cụ hỗ trợ chạy tay sang trình duyệt / profile khác ----------
+
+/**
+ * Chuyển prompt chứa thẻ @Image1..N / <IMAGE_REF_n> / @tenanh sang prompt thuần "image 1..N"
+ * kèm dòng khai báo thứ tự ảnh ở đầu để dán thẳng vào ô prompt của Google Flow mà không cần gắn thẻ @.
+ */
+export function buildManualFlowPrompt(rawPrompt, images = [], flowRefs = {}) {
+  const base = String(rawPrompt || '').trim();
+  if (!base) return '';
+
+  let clean = base
+    .replace(/\bth?@+Image(\d+)/gi, 'the @Image$1')
+    .replace(/@+Image(\d+)/gi, '@Image$1');
+
+  images.forEach((imgPath, idx) => {
+    const refName = flowRefs?.[imgPath];
+    if (refName) {
+      const escaped = String(refName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      clean = clean.replace(new RegExp(`@+${escaped}`, 'gi'), `image ${idx + 1}`);
+    }
+  });
+
+  clean = clean
+    .replace(/<IMAGE_REF_(\d+)>/gi, 'image $1')
+    .replace(/@+Image\s*(\d+)/gi, 'image $1')
+    .replace(/[^\S\n]{2,}/g, ' ')
+    .trim();
+
+  const imageLabels = images.map((p, idx) => {
+    const asset = db.assets.find((a) => a.path === p);
+    const rawName = asset?.name || path.basename(p, path.extname(p));
+    const shortName = String(rawName).replace(/\s+/g, ' ').trim();
+    return `image ${idx + 1} = ${shortName}`;
+  });
+
+  if (imageLabels.length > 0 && !/^Reference images attached in exact order:/i.test(clean)) {
+    clean = `Reference images attached in exact order: ${imageLabels.join('; ')}.\n\n${clean}`;
+  }
+  return clean;
+}
+
+/**
+ * Lấy thông tin phục vụ chạy tay cho 1 job: prompt không @, danh sách ảnh/video đầu vào đúng thứ tự.
+ */
+export function getJobManualInfo(job) {
+  if (!job) return { manualPrompt: '', rawPrompt: '', hasInputs: false, inputCount: 0, inputFiles: [] };
+  let prep = { images: [], prompt: job.prompt || '', flowRefs: {} };
+  try {
+    prep = prepare(job);
+  } catch {
+    const imgs = (job.imagePaths || []).filter((f) => f && fs.existsSync(f));
+    prep = { images: imgs, prompt: job.prompt || '', flowRefs: {} };
+  }
+
+  const files = [];
+  for (const imgPath of prep.images || []) {
+    const asset = db.assets.find((a) => a.path === imgPath);
+    files.push({
+      index: files.length + 1,
+      kind: 'image',
+      path: imgPath,
+      label: asset?.name || path.basename(imgPath),
+    });
+  }
+  if (job.videoPath && fs.existsSync(job.videoPath)) {
+    files.push({
+      index: files.length + 1,
+      kind: 'video',
+      path: job.videoPath,
+      label: job.videoLabel || path.basename(job.videoPath),
+    });
+  }
+
+  const basePrompt = job.attempts?.at(-1)?.finalPrompt || prep.prompt || job.prompt || '';
+  const manualPrompt = buildManualFlowPrompt(basePrompt, prep.images || [], prep.flowRefs || {});
+  return {
+    manualPrompt,
+    rawPrompt: basePrompt,
+    hasInputs: files.length > 0,
+    inputCount: files.length,
+    inputFiles: files,
+  };
+}
+
+function safeFileSlug(name, maxLen = 40) {
+  const noDiacritics = String(name || 'file')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, (m) => (m === 'đ' ? 'd' : 'D'));
+  const clean = noDiacritics
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '');
+  return (clean || 'file').slice(0, maxLen);
+}
+
+/**
+ * Chuẩn bị thư mục tạm chứa ảnh/video đầu vào đánh số 01_, 02_, ... + file 00_PROMPT_DAN_THANG.txt
+ * để người dùng kéo thả 1 phát vào trình duyệt Flow khác theo đúng thứ tự image 1, image 2...
+ */
+export function prepareManualInputsDir(job) {
+  if (!job) throw new Error('Không tìm thấy job');
+  const info = getJobManualInfo(job);
+  const folder = path.join(DIRS.tmp, `manual-job-${safeFileSlug(job.id, 32)}`);
+  fs.rmSync(folder, { recursive: true, force: true });
+  fs.mkdirSync(folder, { recursive: true });
+
+  const promptFile = path.join(folder, '00_PROMPT_DAN_THANG.txt');
+  fs.writeFileSync(promptFile, (info.manualPrompt || '') + '\n', 'utf8');
+
+  const files = [promptFile];
+  let imgIdx = 0;
+  for (const item of info.inputFiles) {
+    if (!item.path || !fs.existsSync(item.path)) continue;
+    const ext = path.extname(item.path) || (item.kind === 'video' ? '.mp4' : '.png');
+    if (item.kind === 'video') {
+      const dest = path.join(folder, `00_video_${safeFileSlug(item.label)}${ext}`);
+      fs.copyFileSync(item.path, dest);
+      files.push(dest);
+    } else {
+      imgIdx += 1;
+      const prefix = String(imgIdx).padStart(2, '0');
+      const dest = path.join(folder, `${prefix}_${safeFileSlug(item.label)}${ext}`);
+      fs.copyFileSync(item.path, dest);
+      files.push(dest);
+    }
+  }
+  return { folder, files, manualPrompt: info.manualPrompt, inputCount: imgIdx };
+}
+
+export function openFolderInExplorer(folderPath) {
+  if (!folderPath || !fs.existsSync(folderPath)) return false;
+  if (process.platform === 'win32') {
+    const child = spawn('explorer.exe', [path.resolve(folderPath)], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.unref();
+    return true;
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [path.resolve(folderPath)], { detached: true, stdio: 'ignore' });
+  child.unref();
+  return true;
+}
+
+/**
+ * Nạp file kết quả do người dùng tạo tay từ trình duyệt khác vào job và đánh dấu hoàn thành,
+ * đồng thời kích hoạt settledHooks để quy trình tự động chạy tiếp các bước sau.
+ */
+export async function applyManualFileToJob(job, filePath, { note, source = 'manual-upload' } = {}) {
+  if (!job) throw new Error('Không tìm thấy job');
+  if (!filePath || !fs.existsSync(filePath)) throw new Error('Không tìm thấy file kết quả');
+  const st = fs.statSync(filePath);
+  if (!st.isFile() || st.size === 0) throw new Error('File kết quả rỗng hoặc không hợp lệ');
+
+  if (running.has(job.id)) {
+    running.delete(job.id);
+  }
+  cancelledJobs.delete(job.id);
+
+  const isImage = job.type === 'image';
+  const rawExt = path.extname(filePath).toLowerCase();
+  const validExt = isImage
+    ? (['.png', '.jpg', '.jpeg', '.webp'].includes(rawExt) ? rawExt : '.png')
+    : (['.mp4', '.mov', '.webm'].includes(rawExt) ? rawExt : '.mp4');
+
+  const attemptN = Math.max(0, ...job.attempts.map((a) => a.n)) + 1;
+  const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attemptN}${validExt}`);
+  fs.mkdirSync(DIRS.outputs, { recursive: true });
+  fs.copyFileSync(filePath, outputFile);
+
+  const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
+  await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});
+
+  const now = Date.now();
+  const attempt = {
+    n: attemptN,
+    prompt: job.prompt || '',
+    finalPrompt: job.prompt || '',
+    engine: source,
+    status: 'done',
+    startedAt: now,
+    finishedAt: now,
+    outputPath: outputFile,
+    thumbPath: fs.existsSync(thumb) ? thumb : (isImage ? outputFile : null),
+    note: note || `Nạp thủ công: ${path.basename(filePath)}`,
+  };
+
+  job.attempts.push(attempt);
+  job.status = 'done';
+  job.error = null;
+  job.outputPath = outputFile;
+  job.thumbPath = attempt.thumbPath;
+  save();
+  pump();
+
+  for (const h of settledHooks) {
+    Promise.resolve().then(() => h(job)).catch((err) => console.error(err));
+  }
+  return job;
+}
+
+/**
+ * Tìm file ảnh/video mới tải về gần nhất trong thư mục Downloads (mặc định trong 15 phút qua)
+ * chưa từng được nạp trước đó.
+ */
+export function findLatestDownloadForJob(job, { maxAgeMs = 15 * 60 * 1000, downloadsDir } = {}) {
+  if (!job) throw new Error('Không tìm thấy job');
+  const dir = downloadsDir || path.join(os.homedir(), 'Downloads');
+  if (!fs.existsSync(dir)) return null;
+
+  const isImage = job.type === 'image';
+  const exts = isImage ? new Set(['.png', '.jpg', '.jpeg', '.webp']) : new Set(['.mp4', '.mov', '.webm']);
+  const now = Date.now();
+  const candidates = [];
+
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const lower = entry.name.toLowerCase();
+    if (lower.startsWith('.') || lower.endsWith('.crdownload') || lower.endsWith('.tmp') || lower.endsWith('.part')) continue;
+    const ext = path.extname(lower);
+    if (!exts.has(ext)) continue;
+
+    const fullPath = path.join(dir, entry.name);
+    let st;
+    try {
+      st = fs.statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.size <= 0) continue;
+    if (now - st.mtimeMs > maxAgeMs) continue;
+
+    const fingerprint = `${fullPath}:${st.size}:${Math.floor(st.mtimeMs)}`;
+    if (importedDownloadFingerprints.has(fingerprint)) continue;
+
+    candidates.push({
+      path: fullPath,
+      name: entry.name,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      fingerprint,
+    });
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0] || null;
+}
+
+export function markDownloadImported(fingerprint) {
+  if (fingerprint) importedDownloadFingerprints.add(fingerprint);
 }

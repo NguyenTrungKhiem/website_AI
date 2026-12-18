@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../api.js';
-import { AssetPicker, ConfirmButton, useAction, Badge, PromptVersionPicker, CaptionModePicker, MAX_CAPTION_TEXT, cleanCaptionText } from '../components.jsx';
+import { AssetPicker, ConfirmButton, useAction, Badge, PromptVersionPicker, CaptionModePicker, MAX_CAPTION_TEXT, SmartProductCodeField, cleanCaptionText } from '../components.jsx';
 import CropModal from '../components/CropModal.jsx';
 
 const FASHION_DRAFT_KEY = 'fashion_sales_draft_v1';
@@ -437,7 +437,7 @@ export default function FashionSalesView({ wf, state, refresh, go }) {
     }
     if (captionMode !== 'code') return; // không in mã thì không cấp mã mới (khỏi tốn số trong sổ mã)
     let cancelled = false;
-    api.assignCode(a.id)
+    api.assignCode(a.id, null, 'female')
       .then((res) => {
         if (cancelled) return;
         setProductCode(res.productCode || '');
@@ -449,9 +449,9 @@ export default function FashionSalesView({ wf, state, refresh, go }) {
   }, [inputs.outfitFront, captionMode]);
 
   // Người dùng sửa mã trong ô -> lưu lên ảnh mặt trước (mã trùng ảnh khác thì báo lỗi, giữ mã cũ)
-  const commitCode = () =>
+  const commitCode = (overrideCode = null) =>
     run(async () => {
-      const c = normalizeCodeInput(productCode);
+      const c = normalizeCodeInput(overrideCode ?? productCode).replace(/^_+|_+$/g, '');
       setProductCode(c);
       if (!inputs.outfitFront) return;
       if (!isValidCode(c)) {
@@ -461,7 +461,7 @@ export default function FashionSalesView({ wf, state, refresh, go }) {
       const a = assetOf(inputs.outfitFront);
       if (a?.productCode === c) return;
       try {
-        const res = await api.assignCode(inputs.outfitFront, c);
+        const res = await api.assignCode(inputs.outfitFront, c, 'female');
         setProductCode(res.productCode);
         setCodeMsg({ type: 'ok', text: `Đã lưu mã ${res.productCode} cho ảnh mặt trước` });
         await refresh();
@@ -1105,19 +1105,20 @@ export default function FashionSalesView({ wf, state, refresh, go }) {
             {isCase1 && <> TH1 vẫn giữ các ô nhỏ "Mã sản phẩm" bật lên cạnh ảnh sản phẩm — sửa trong prompt TH1 nếu muốn bỏ.</>}
           </span>
         )}
-        {captionMode === 'code' && <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <input
-            className="mono"
-            style={{ width: 200, fontWeight: 700, letterSpacing: 1 }}
-            placeholder="VAY_01"
+        {captionMode === 'code' && <div className="row" style={{ gap: 10, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+          <SmartProductCodeField
+            compact
+            gender="female"
+            codeIndex={state?.codeIndex}
+            assetId={inputs.outfitFront}
+            initialSavedCode={frontAsset?.productCode || null}
             value={productCode}
             disabled={!inputs.outfitFront}
-            onChange={(e) => setProductCode(normalizeCodeInput(e.target.value))}
-            onBlur={commitCode}
-            onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
-            title="Mã của ảnh mặt trước đang chọn. Sửa được (không dấu, in hoa, dạng LOAI_SO); rời ô để lưu lên ảnh."
+            placeholder="VAY_01"
+            onChange={setProductCode}
+            onCommit={(c) => commitCode(c)}
           />
-          <span className="small muted">
+          <span className="small muted" style={{ flex: '1 1 260px' }}>
             {inputs.outfitFront
               ? <>Mã gắn với ảnh mặt trước <b>{frontAsset?.name}</b>. Chữ <code>"TODAY'S OUTFIT"</code> trong prompt sẽ được thay bằng mã này khi gửi Flow. Chọn ảnh mặt trước khác → mã khác; ảnh mới chưa có mã → tự cấp số tiếp theo.</>
               : 'Chọn ảnh Trang phục – Mặt trước ở trên, app sẽ tự cấp mã (VAY_01, VAY_02…) hoặc lấy lại mã đã cấp cho ảnh đó.'}

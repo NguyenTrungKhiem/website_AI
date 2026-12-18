@@ -689,7 +689,7 @@ function resolveLooks(ctx) {
     const noCode = l.main === NO_CODE;
     const main = noCode ? null : items.find((it) => it.slot.key === l.main) || items[0] || null;
     const mainId = main ? main.frontId || main.backId : null;
-    const code = mainId ? codeOfAsset(mainId) || (mode === 'code' ? assignCode(mainId).productCode : null) : null;
+    const code = mainId ? codeOfAsset(mainId) || (mode === 'code' ? assignCode(mainId, null, { gender: 'male' }).productCode : null) : null;
     let caption = null;
     if (mode === 'code') caption = code;
     if (mode === 'text') {

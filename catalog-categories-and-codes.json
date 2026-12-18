@@ -1,0 +1,94 @@
+[
+  {
+    "category": "Nữ > Áo dài nữ",
+    "prefix": "AODAI_"
+  },
+  {
+    "category": "Nữ > Váy & Đầm",
+    "prefix": "VAY_"
+  },
+  {
+    "category": "Nữ > Đồ bộ nữ",
+    "prefix": "SETF_"
+  },
+  {
+    "category": "Nữ > Áo thun & Áo kiểu",
+    "prefix": "AO_"
+  },
+  {
+    "category": "Nữ > Áo khoác nữ",
+    "prefix": "AOKF_"
+  },
+  {
+    "category": "Nữ > Áo lót / Áo trong",
+    "prefix": "LOTF_"
+  },
+  {
+    "category": "Nữ > Quần & Chân váy",
+    "prefix": "QUANF_"
+  },
+  {
+    "category": "Nữ > Giày dép nữ",
+    "prefix": "GIAYF_"
+  },
+  {
+    "category": "Nữ > Túi xách & Phụ kiện nữ",
+    "prefix": "TUIF_"
+  },
+  {
+    "category": "Nam > Áo dài nam",
+    "prefix": "AODAIM_"
+  },
+  {
+    "category": "Nam > Đồ bộ nam",
+    "prefix": "SETM_"
+  },
+  {
+    "category": "Nam > Áo thun & Polo",
+    "prefix": "AOM_"
+  },
+  {
+    "category": "Nam > Áo sơ mi & Áo trong",
+    "prefix": "SOMIM_"
+  },
+  {
+    "category": "Nam > Áo khoác nam",
+    "prefix": "AOKM_"
+  },
+  {
+    "category": "Nam > Đồ lót & Mặc nhà",
+    "prefix": "LOTM_"
+  },
+  {
+    "category": "Nam > Quần nam",
+    "prefix": "QUANM_"
+  },
+  {
+    "category": "Nam > Giày dép nam",
+    "prefix": "GIAYM_"
+  },
+  {
+    "category": "Nam > Balo & Phụ kiện nam",
+    "prefix": "PKM_"
+  },
+  {
+    "category": "Giày dép & Túi ví",
+    "prefix": "GT_"
+  },
+  {
+    "category": "Làm đẹp & Mỹ phẩm",
+    "prefix": "MP_"
+  },
+  {
+    "category": "Gia dụng & Đời sống",
+    "prefix": "GD_"
+  },
+  {
+    "category": "Điện tử & Phụ kiện",
+    "prefix": "DT_"
+  },
+  {
+    "category": "Danh mục khác",
+    "prefix": "KHAC_"
+  }
+]

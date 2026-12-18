@@ -46,7 +46,7 @@ export const api = {
   importProduct: (kind, images, staging = false, product = null) => req('POST', '/api/product/import', { kind, images, staging, product }),
   useAsset: (id) => req('POST', `/api/assets/${id}/use`),
   // Mã sản phẩm in lên video thời trang (VAY_01…): cấp / đổi mã cho ảnh, sổ mã, nhập từ file .txt
-  assignCode: (id, code) => req('POST', `/api/assets/${id}/code`, { code: code || undefined }),
+  assignCode: (id, code, gender = null) => req('POST', `/api/assets/${id}/code`, { code: code || undefined, ...(gender ? { gender } : {}) }),
   codes: () => req('GET', '/api/codes'),
   importCodes: (text) => req('POST', '/api/codes/import', { text }),
   shopeeProduct: (url) => req('POST', '/api/product/fetch', { url }),
@@ -54,6 +54,7 @@ export const api = {
   motion: (body) => req('POST', '/api/jobs/motion', body),
   background: (body) => req('POST', '/api/jobs/background', body),
   retry: (id, prompt) => req('POST', `/api/jobs/${id}/retry`, { prompt }),
+  cancelJob: (id, reason) => req('POST', `/api/jobs/${id}/cancel`, reason ? { reason } : {}),
   importFlowJob: (id) => req('POST', `/api/jobs/${id}/import-flow`),
   selectAttempt: (id, n) => req('POST', `/api/jobs/${id}/select`, { n }),
   deleteJob: (id) => req('DELETE', `/api/jobs/${id}`),
@@ -85,8 +86,15 @@ export const api = {
   testShopeeAffiliate: (cookie = '') => req('POST', '/api/shopee/affiliate/test', { cookie }),
   shopeeAffiliateStatus: () => req('GET', '/api/shopee/affiliate/status'),
   showShopeeAffiliateBrowser: () => req('POST', '/api/shopee/affiliate/show'),
-  suggestProductCode: (title, taken = []) =>
-    req('GET', `/api/products/suggest-code?title=${encodeURIComponent(title || '')}&taken=${encodeURIComponent(taken.join(','))}`),
+  suggestProductCode: (title, taken = [], prefix = '', gender = '') => {
+    const qs = new URLSearchParams({
+      title: title || '',
+      taken: (taken || []).join(','),
+    });
+    if (prefix) qs.set('prefix', prefix);
+    if (gender) qs.set('gender', gender);
+    return req('GET', `/api/products/suggest-code?${qs.toString()}`);
+  },
   // Tải file Excel (blob). body.products (tuỳ chọn) = dữ liệu đang sửa để xuất thử chưa cần lưu
   exportRunProducts: async (id, body = null) => {
     const res = await fetch(`/api/runs/${id}/products.xlsx`, {
@@ -171,4 +179,13 @@ export const api = {
   openGeminiWeb: (url) => req('POST', '/api/gemini-web/open', url ? { url } : {}),
   analyzeSunoAudio: (body) => req('POST', '/api/workflows/nhac-suno/analyze-audio', body),
   rebuildSunoPrompt: (body) => req('POST', '/api/workflows/nhac-suno/rebuild-prompt', body),
+
+  // Bộ công cụ chạy tay trên trình duyệt khác
+  openJobInputs: (id) => req('POST', `/api/jobs/${id}/open-inputs`, {}),
+  importJobFromDownloads: (id) => req('POST', `/api/jobs/${id}/import-downloads`, {}),
+  uploadJobResult: (id, file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return req('POST', `/api/jobs/${id}/manual-result`, fd);
+  },
 };
