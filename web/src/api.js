@@ -146,7 +146,31 @@ export const api = {
   deleteAudio: (id) => req('DELETE', `/api/audios/${id}`),
   merge: (body) => req('POST', '/api/merges', body),
   deleteMerge: (id) => req('DELETE', `/api/merges/${id}`),
-  delogoMerge: (id) => req('POST', `/api/merges/${id}/delogo`),
+  delogoMerge: (id, watermarkMode) => req('POST', `/api/merges/${id}/delogo`, watermarkMode ? { watermarkMode } : {}),
+  removeJobWatermark: (id, watermarkMode) => req('POST', `/api/jobs/${id}/remove-watermark`, watermarkMode ? { watermarkMode } : {}),
+  removeRunWatermark: (id) => req('POST', `/api/runs/${id}/remove-watermark`),
+  syncRunExportFolder: (id, body = {}) => req('POST', `/api/runs/${id}/export-folder`, body),
+  openRunExportFolder: (id, body = {}) => req('POST', `/api/runs/${id}/open-export-folder`, body),
+  createExternalImagesRun: ({ files = [], gender = 'female', name = '', linkedProductAssetId = '', defaultNoCode = true }) => {
+    const f = new FormData();
+    f.append('gender', gender);
+    if (name) f.append('name', name);
+    if (linkedProductAssetId) f.append('linkedProductAssetId', linkedProductAssetId);
+    f.append('defaultNoCode', defaultNoCode ? '1' : '0');
+    for (const file of files) f.append('files', file);
+    return req('POST', '/api/workflows/external-images/create', f);
+  },
+  addExternalImagesToRun: (runId, files = [], linkedProductAssetId = '') => {
+    const f = new FormData();
+    if (linkedProductAssetId) f.append('linkedProductAssetId', linkedProductAssetId);
+    for (const file of files) f.append('files', file);
+    return req('POST', `/api/runs/${runId}/external-images/add`, f);
+  },
+  removeGeminiWatermarkTool: (file) => {
+    const f = new FormData();
+    f.append('file', file);
+    return req('POST', '/api/tools/remove-gemini-watermark', f);
+  },
   cropAsset: (body) => req('POST', '/api/assets/crop', body),
   renderBackAsset: (id, prompt) => req('POST', `/api/assets/${id}/render-back`, { prompt }),
   backFromFlow: (id) => req('POST', `/api/assets/${id}/back-from-flow`),

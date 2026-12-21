@@ -67,7 +67,7 @@ export function createMerge({
 }) {
   const plan = planMerge({ jobIds, audioId, audioMode, offset, delayMs, keepOriginalAudio, fileOverrides });
   const id = newId();
-  const effectiveMode = watermarkMode || (removeWatermark === false ? 'off' : (db.settings.watermarkMode || 'delogo'));
+  const effectiveMode = watermarkMode || (removeWatermark === false ? 'off' : (db.settings.watermarkMode || 'unblend'));
   const effectiveText = watermarkText !== undefined ? watermarkText : (db.settings.watermarkText || '');
   const effectiveImgId = watermarkImageId !== undefined ? watermarkImageId : (db.settings.watermarkImageId || '');
 

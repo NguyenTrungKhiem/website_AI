@@ -257,22 +257,38 @@ export default function SettingsPage({ state, refresh }) {
       </div>
 
       <div className="card stack">
-        <h2>Xử lý Logo Gemini & Cấu hình Logo riêng</h2>
+        <h2>✨ Xoá Watermark Gemini (Không làm mờ) & Cấu hình Logo riêng</h2>
         <p className="muted small">
-          Google Flow tự động gắn logo ngôi sao ở góc dưới bên phải video. Bạn có thể chọn cách xử lý mặc định: dùng thuật toán nội suy xoá logo (Delogo) hoặc đè Logo riêng (Brand Badge) để che hoàn toàn logo mà không bị biến dạng chuyển động (rất hữu ích cho video nhảy / dancing).
+          Google Flow / Gemini trộn ngôi sao 4 cánh theo kênh Alpha bán trong suốt (~30–50%). Hệ thống sử dụng công thức <b>Khử ngược Alpha (Reverse-Alpha) + Vi-nội suy đường biên</b> chạy 100% nội bộ trên máy (0 phí, không gửi ảnh ra ngoài) để <b>khôi phục nguyên bản vân vải / nền gốc mà không hề làm mờ</b>.
         </p>
 
+        <label className="check" style={{ background: 'var(--panel2)', padding: 12, borderRadius: 8, alignItems: 'flex-start' }}>
+          <input
+            type="checkbox"
+            checked={s.autoCleanGeminiWatermark !== false}
+            onChange={(e) => set({ ...s, autoCleanGeminiWatermark: e.target.checked })}
+            style={{ marginTop: 3 }}
+          />
+          <span>
+            <b>Tự động xoá sạch ngôi sao Gemini trên mọi ảnh Flow (Khuyên dùng · Miễn phí 100%)</b>
+            <br />
+            <small className="muted">
+              Áp dụng ngay khi tải về ảnh 1K/2K từ Google Flow (Ảnh model mặc đồ, Sao chép Concept FB, Làm sạch ảnh sản phẩm/bối cảnh, Lấy từ Flow). Ảnh không có ngôi sao hoặc đã xoá rồi sẽ được giữ nguyên 100% bit gốc.
+            </small>
+          </span>
+        </label>
+
         <div className="stack" style={{ background: 'var(--panel2)', padding: 12, borderRadius: 8 }}>
-          <b>Chế độ mặc định khi ghép video:</b>
+          <b>Chế độ mặc định khi ghép / xuất video:</b>
           <label className="check">
             <input
               type="radio"
               name="watermarkMode"
-              checked={s.watermarkMode === 'delogo' || (!s.watermarkMode && s.removeWatermark !== false)}
-              onChange={() => set({ ...s, watermarkMode: 'delogo', removeWatermark: true })}
+              checked={s.watermarkMode === 'unblend' || (!s.watermarkMode && s.removeWatermark !== false)}
+              onChange={() => set({ ...s, watermarkMode: 'unblend', removeWatermark: true })}
             />
             <span>
-              <b>Nội suy delogo (Mặc định)</b> — Dùng thuật toán nội suy các pixel viền xung quanh để xoá mờ logo Gemini. Phù hợp video ít chuyển động ở góc dưới phải.
+              <b>✨ Khử ngược Alpha không làm mờ (Mặc định · Khuyên dùng)</b> — Khôi phục pixel thật bên dưới ngôi sao Gemini bằng bộ lọc <code>lut2</code>, sắc nét khi váy áo/chân lướt qua góc dưới phải.
             </span>
           </label>
           <label className="check">
@@ -283,7 +299,18 @@ export default function SettingsPage({ state, refresh }) {
               onChange={() => set({ ...s, watermarkMode: 'brand', removeWatermark: true })}
             />
             <span>
-              <b>Đè Logo thương hiệu riêng (Khuyên dùng cho video nhảy/dancing)</b> — Đè chữ handle kênh hoặc ảnh logo riêng lên đúng vị trí góc dưới phải để che kín ngôi sao Gemini, không bao giờ bị vệt mờ khi cơ thể/váy áo lướt qua.
+              <b>Đè Logo thương hiệu riêng</b> — Đè chữ handle kênh hoặc ảnh logo riêng lên đúng vị trí góc dưới phải để che kín ngôi sao Gemini và tăng nhận diện kênh.
+            </span>
+          </label>
+          <label className="check">
+            <input
+              type="radio"
+              name="watermarkMode"
+              checked={s.watermarkMode === 'delogo'}
+              onChange={() => set({ ...s, watermarkMode: 'delogo', removeWatermark: true })}
+            />
+            <span>
+              <b>Nội suy delogo (Cổ điển)</b> — Làm mờ viền xung quanh để che logo (có thể để lại vệt mờ nếu nền nhiều chi tiết).
             </span>
           </label>
           <label className="check">
@@ -298,6 +325,8 @@ export default function SettingsPage({ state, refresh }) {
             </span>
           </label>
         </div>
+
+        <GeminiWatermarkPlayground />
 
         <div className="stack">
           <h3>Cấu hình Logo riêng của bạn</h3>
@@ -540,5 +569,155 @@ export default function SettingsPage({ state, refresh }) {
         {error && <span className="err">{error}</span>}
       </div>
     </section>
+  );
+}
+
+function GeminiWatermarkPlayground() {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [res, setRes] = useState(null);
+  const [split, setSplit] = useState(50);
+  const [zoomCorner, setZoomCorner] = useState(true);
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    setBusy(true);
+    setErr('');
+    try {
+      const data = await api.removeGeminiWatermarkTool(file);
+      setRes(data);
+      setSplit(50);
+    } catch (e) {
+      setErr(e.message || 'Xoá watermark thất bại');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const zoomOrigin = res?.cx && res?.width && res?.cy && res?.height
+    ? `${Math.min(100, Math.max(0, (res.cx / res.width) * 100)).toFixed(1)}% ${Math.min(100, Math.max(0, (res.cy / res.height) * 100)).toFixed(1)}%`
+    : '84% 91%';
+
+  const imgStyle = {
+    width: '100%',
+    height: '100%',
+    objectFit: 'contain',
+    display: 'block',
+    transform: zoomCorner && res?.detected ? 'scale(3.2)' : 'scale(1)',
+    transformOrigin: zoomOrigin,
+    transition: 'transform 0.2s ease',
+  };
+
+  return (
+    <div className="stack" style={{ background: 'var(--panel2)', padding: 12, borderRadius: 8, gap: 10 }}>
+      <div className="row between" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+        <div>
+          <b>🪄 Công cụ xoá Watermark ảnh Gemini/Flow lẻ (So sánh Trước / Sau)</b>
+          <div className="muted small">Tải lên bất kỳ ảnh PNG/JPG nào từ Google Flow hoặc Gemini Web để xoá sạch ngôi sao không mờ và tải về độ phân giải gốc (0 phí).</div>
+        </div>
+        <label className="small-btn primary" style={{ cursor: busy ? 'wait' : 'pointer' }}>
+          {busy ? '⏳ Đang xử lý…' : '📤 Chọn ảnh xoá ngay'}
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            disabled={busy}
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) handleFile(f);
+            }}
+          />
+        </label>
+      </div>
+
+      {err && <div className="err small">{err}</div>}
+
+      {res && (
+        <div className="stack" style={{ gap: 8 }}>
+          <div className="row between" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <small className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {res.applied ? (
+                <span className="badge green">
+                  ✨ Đã xoá sạch ngôi sao · α={Math.round((res.alpha || 0) * 100)}% · {res.width}×{res.height} · {res.elapsedMs}ms
+                </span>
+              ) : (
+                <span className="badge">
+                  ✓ Không phát hiện ngôi sao Gemini ({res.width}×{res.height}) — giữ nguyên ảnh gốc
+                </span>
+              )}
+            </small>
+            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              {res.detected && (
+                <label className="check small">
+                  <input type="checkbox" checked={zoomCorner} onChange={(e) => setZoomCorner(e.target.checked)} />
+                  🔍 Phóng to góc ngôi sao
+                </label>
+              )}
+              <a className="small-btn primary" href={res.afterUrl} download={res.downloadName}>
+                ⬇ Tải ảnh sạch gốc
+              </a>
+            </div>
+          </div>
+
+          <div
+            style={{
+              position: 'relative',
+              width: '100%',
+              maxWidth: 460,
+              height: 360,
+              margin: '0 auto',
+              background: '#0d0f14',
+              borderRadius: 8,
+              border: '1px solid var(--line)',
+              overflow: 'hidden',
+              userSelect: 'none',
+            }}
+          >
+            <img src={res.beforeUrl} alt="Trước khi xoá" style={{ ...imgStyle, position: 'absolute', inset: 0 }} />
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                clipPath: `inset(0 0 0 ${split}%)`,
+              }}
+            >
+              <img src={res.afterUrl} alt="Sau khi xoá" style={imgStyle} />
+            </div>
+            <div
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: `${split}%`,
+                width: 2,
+                background: '#fff',
+                boxShadow: '0 0 6px rgba(0,0,0,0.8)',
+                pointerEvents: 'none',
+              }}
+            />
+            <span style={{ position: 'absolute', top: 8, left: 8, background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: 11, padding: '2px 7px', borderRadius: 4 }}>
+              Trước
+            </span>
+            <span style={{ position: 'absolute', top: 8, right: 8, background: 'rgba(16,185,129,0.85)', color: '#fff', fontSize: 11, padding: '2px 7px', borderRadius: 4 }}>
+              Sau (Không mờ)
+            </span>
+          </div>
+
+          <div className="row" style={{ maxWidth: 460, width: '100%', margin: '0 auto', gap: 8, alignItems: 'center' }}>
+            <small className="muted">Trước</small>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={split}
+              onChange={(e) => setSplit(Number(e.target.value))}
+              style={{ flex: 1 }}
+            />
+            <small className="muted">Sau</small>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

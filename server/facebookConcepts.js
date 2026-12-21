@@ -129,6 +129,7 @@ export async function upsertAnalyzedFbConcept({
   engine,
   modelName,
   thinkingLevel,
+  manualSubmit = true,
 }) {
   const resolvedGender = normalizeFbGender(gender);
   if (!resolvedGender) throw new Error('Thiếu giới tính Kho Concept (nam hoặc nữ)');
@@ -175,6 +176,7 @@ export async function upsertAnalyzedFbConcept({
         ...(engine ? { engine } : {}),
         ...(modelName ? { modelName } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
+        manualSubmit,
       })
     : { titleVi: scraped.authorName || `Concept (${normalizedPhotos.length} ảnh)`, sceneTag: 'other', blueprints: new Map(), analyzedBy: 'none' });
 
@@ -238,7 +240,8 @@ export async function importFbConcepts({
   allowPreviewFallback = false,
   engine = 'gemini-web',
   modelName = 'Neon',
-  thinkingLevel = 'Cao',
+  thinkingLevel = 'Trung bình',
+  manualSubmit = true,
 } = {}) {
   const inputStr = command || (Array.isArray(urls) ? urls.join('\n') : String(urls || ''));
   const parsed = parseFbCommandInput(inputStr, normalizeFbGender(gender));
@@ -283,6 +286,7 @@ export async function importFbConcepts({
         engine,
         modelName,
         thinkingLevel,
+        manualSubmit,
       });
       fs.rmSync(path.join(DIRS.fbConcepts, tmpId), { recursive: true, force: true });
       imported.push(view);
@@ -354,7 +358,7 @@ export function updateFbConcept(id, patch = {}) {
   return viewFbConcept(c);
 }
 
-export async function reanalyzeFbConcept(id, { engine = 'gemini-web', modelName = 'Neon', thinkingLevel = 'Cao' } = {}) {
+export async function reanalyzeFbConcept(id, { engine = 'gemini-web', modelName = 'Neon', thinkingLevel = 'Trung bình', manualSubmit = true } = {}) {
   const c = getFbConcept(id);
   if (!c) throw new Error('Không tìm thấy Concept Facebook này');
   const ai = await analyzeFacebookConceptPhotos({
@@ -364,6 +368,7 @@ export async function reanalyzeFbConcept(id, { engine = 'gemini-web', modelName 
     engine,
     modelName,
     thinkingLevel,
+    manualSubmit,
   });
   for (const p of c.photos) {
     const bp = normalizeBlueprint(ai.blueprints?.get?.(p.index), p.index);

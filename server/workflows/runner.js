@@ -7,6 +7,7 @@ import { createMerge, mergeSettledHooks } from '../merge.js';
 import { frameAt } from '../ffmpeg.js';
 import { WORKFLOWS } from './index.js';
 import { runHasProducts, productInputsOf, productItemsOf, codedImagesOf, badgePrefsOf, defaultBrandLogoPrefs } from '../productExport.js';
+import { runExportFolderPath, syncRunExportFolder } from '../exportFolder.js';
 import { commitBackgroundUsage } from '../lookbookAutoSetup.js';
 import fs from 'node:fs';
 
@@ -493,6 +494,9 @@ export async function advance(run) {
     run.stage = null;
     run.finishedAt = Date.now();
     save();
+    if (wf?.noVideo) {
+      syncRunExportFolder(run).catch((e) => console.error('Đồng bộ thư mục ảnh đăng lỗi:', e.message));
+    }
   } catch (e) {
     run.status = 'failed';
     run.error = e.message;
@@ -619,7 +623,20 @@ export function viewRun(run) {
   const jobs = db.jobs.filter((j) => j.runId === run.id);
   const merge = run.stages.merge?.mergeId && db.merges.find((m) => m.id === run.stages.merge.mergeId);
   const bgAsset = run.stages.background?.assetId && db.assets.find((a) => a.id === run.stages.background.assetId);
-  const brief = (j) => j && { id: j.id, type: j.type, status: j.status, thumbUrl: mediaUrl(j.thumbPath), outputUrl: mediaUrl(j.outputPath), label: j.videoLabel, imported: j.type === 'import' };
+  const bust = (p, ts) => {
+    const u = mediaUrl(p);
+    return u && ts ? `${u}?v=${ts}` : u;
+  };
+  const brief = (j) => j && {
+    id: j.id,
+    type: j.type,
+    status: j.status,
+    thumbUrl: bust(j.thumbPath, j.watermarkCleanedAt),
+    outputUrl: bust(j.outputPath, j.watermarkCleanedAt),
+    label: j.videoLabel,
+    imported: j.type === 'import',
+    watermarkCleanedAt: j.watermarkCleanedAt || null,
+  };
   // Quy trình chỉ làm ảnh: ảnh có mã đã in cho từng ảnh trang phục (key = id ảnh trang phục), xem productExport.codedImagesOf
   const coded = Object.fromEntries(codedImagesOf(run).map((c) => [c.key, c]));
   return {
@@ -750,11 +767,29 @@ export function viewRun(run) {
     })(),
     turnaround: brief(byKey('turnaround:sheet')) || null, // Fashion V2V: job sinh ảnh vóc dáng 16:9
     jobIds: jobs.map((j) => j.id),
+    exportFolder: wf?.noVideo
+      ? {
+          path: runExportFolderPath(run),
+          count: run.exportFolder?.count || 0,
+          updatedAt: run.exportFolder?.updatedAt || null,
+        }
+      : null,
     merge: merge ? { id: merge.id, status: merge.status, url: mediaUrl(merge.outputPath), thumbUrl: mediaUrl(merge.thumbPath), error: merge.error } : null,
   };
 }
 
 // Job/merge xong -> chạy tiếp các quy trình đang chờ (và làm lại bước sau nếu kết quả đổi)
-settledHooks.push((job) => { if (job?.runId) touchJob(job.id); advanceAll(); });
+settledHooks.push((job) => {
+  if (job?.runId) {
+    touchJob(job.id);
+    if (job.type === 'image' && job.status === 'done') {
+      const r = db.runs.find((x) => x.id === job.runId);
+      if (r && WORKFLOWS[r.workflow]?.noVideo) {
+        syncRunExportFolder(r).catch(() => {});
+      }
+    }
+  }
+  advanceAll();
+});
 mergeSettledHooks.push(() => advanceAll());
 setInterval(advanceAll, 15_000).unref();

@@ -8,6 +8,20 @@ import { db, save, DIRS, newId } from './db.js';
 import { buildMotionPrompt, buildBackgroundPrompt, fillTemplate } from './prompts.js';
 import * as flow from './flow.js';
 import { thumbnail, imageThumb } from './ffmpeg.js';
+import { cleanGeminiWatermarkImage } from './geminiWatermark.js';
+
+async function maybeCleanGeminiImage(filePath, log = null) {
+  if (db.settings.autoCleanGeminiWatermark === false) return { applied: false };
+  try {
+    if (log) log('✨ Đang xoá ngôi sao Gemini (không làm mờ)…');
+    const r = await cleanGeminiWatermarkImage(filePath, filePath);
+    if (r.applied && log) log(`✨ Đã xoá sạch ngôi sao Gemini (alpha ${(r.alpha * 100).toFixed(0)}%)`);
+    return r;
+  } catch (e) {
+    console.error('Xoá watermark Gemini lỗi (giữ ảnh gốc):', e.message);
+    return { applied: false, error: e.message };
+  }
+}
 
 const running = new Set();
 const importedDownloadFingerprints = new Set();
@@ -137,6 +151,7 @@ export async function applyFlowVideoToJob(job) {
   const res = await flow.downloadLatestFromFlow(outputFile, isImage ? 'image' : 'video', (src) => { flowSrc = src; }, {
     imageQuality: isImage ? flow.resolveDownloadImageQuality({ jobQuality: job.meta?.imageQuality || null }) : null,
   });
+  if (isImage) await maybeCleanGeminiImage(outputFile);
   const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
   await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});
 
@@ -287,6 +302,7 @@ async function run(job) {
       }
     } else result = isImage ? await flow.generateImage(input) : await flow.generateVideo(input);
 
+    if (isImage && engine !== 'mock') await maybeCleanGeminiImage(outputFile, log);
     const thumb = outputFile.replace(/\.(mp4|png)$/, '.jpg');
     await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});
     Object.assign(attempt, { status: 'done', outputPath: outputFile, thumbPath: thumb, interactionId: result.id, note: result.text });
@@ -527,6 +543,7 @@ export async function applyManualFileToJob(job, filePath, { note, source = 'manu
   const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attemptN}${validExt}`);
   fs.mkdirSync(DIRS.outputs, { recursive: true });
   fs.copyFileSync(filePath, outputFile);
+  if (isImage) await maybeCleanGeminiImage(outputFile);
 
   const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
   await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});

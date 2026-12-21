@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 import ffprobe from 'ffprobe-static';
+import { DIRS } from './db.js';
+import { prepareVideoUnblendMask, buildVideoUnblendFilterChain } from './geminiWatermark.js';
 
 function run(bin, args) {
   return new Promise((resolve, reject) => {
@@ -172,22 +174,49 @@ export async function mergeVideos({
   audio,
   dest,
   removeWatermark = true,
-  watermarkMode = 'delogo',
+  watermarkMode = 'unblend',
   watermarkText = '',
   watermarkImagePath = null,
   watermarkFontSize = 20,
   keepOriginalAudio = true,
 }) {
-  const mode = removeWatermark === false ? 'off' : (watermarkMode || 'delogo');
+  const mode = removeWatermark === false ? 'off' : (watermarkMode || 'unblend');
   const args = ['-y'];
   for (const s of segments) args.push('-i', s.file);
   if (audio) args.push('-i', audio.file);
 
   const hasBrandImage = mode === 'brand' && watermarkImagePath && fs.existsSync(watermarkImagePath);
+  const hasBrandText = mode === 'brand' && !hasBrandImage && Boolean(watermarkText?.trim());
+  const useUnblend = mode === 'unblend' || (mode === 'brand' && !hasBrandImage && !hasBrandText);
+
+  let nextInputIndex = segments.length + (audio ? 1 : 0);
   let brandImageInputIndex = -1;
   if (hasBrandImage) {
-    brandImageInputIndex = segments.length + (audio ? 1 : 0);
+    brandImageInputIndex = nextInputIndex++;
     args.push('-i', watermarkImagePath);
+  }
+
+  let unblendPrep = null;
+  let maskInputIndex = -1;
+  let rimMaskInputIndex = -1;
+  if (useUnblend) {
+    try {
+      unblendPrep = await prepareVideoUnblendMask({
+        width,
+        height,
+        sampleVideoPath: segments[0]?.file || null,
+        tmpDir: DIRS.tmp,
+      });
+      maskInputIndex = nextInputIndex++;
+      args.push('-i', unblendPrep.maskPath);
+      if (unblendPrep.rimMaskPath && fs.existsSync(unblendPrep.rimMaskPath)) {
+        rimMaskInputIndex = nextInputIndex++;
+        args.push('-i', unblendPrep.rimMaskPath);
+      }
+    } catch (e) {
+      console.error('Chuẩn bị mặt nạ Reverse-Alpha cho video lỗi, rơi về delogo:', e.message);
+      unblendPrep = null;
+    }
   }
 
   const filters = [];
@@ -223,7 +252,7 @@ export async function mergeVideos({
     filters.push(`${segments.map((_, i) => `[v${i}]`).join('')}concat=n=${segments.length}:v=1:a=0[${concatTag}]`);
   }
 
-  if (mode === 'brand') {
+  if (mode === 'brand' && (hasBrandImage || hasBrandText)) {
     const box = getWatermarkBox(width, height);
     const cx = box.x + Math.round(box.w / 2);
     const cy = box.y + Math.round(box.h / 2);
@@ -232,16 +261,16 @@ export async function mergeVideos({
       const imgW = Math.max(48, Math.round(box.w * 1.3));
       filters.push(`[${brandImageInputIndex}:v]scale=${imgW}:-1[brand_logo]`);
       filters.push(`[${concatTag}][brand_logo]overlay=x=${cx}-(overlay_w/2):y=${cy}-(overlay_h/2)[v]`);
-    } else if (watermarkText?.trim()) {
+    } else {
       const cleanText = watermarkText.trim().replace(/'/g, "\\'").replace(/:/g, "\\:");
       const fsize = Number(watermarkFontSize) || 20;
       filters.push(
         `[${concatTag}]drawtext=text='${cleanText}':x=${cx}-(text_w/2):y=${cy}-(text_h/2):fontsize=${fsize}:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=8[v]`
       );
-    } else {
-      filters.push(`[${concatTag}]delogo=x=${box.x}:y=${box.y}:w=${box.w}:h=${box.h}:show=0[v]`);
     }
-  } else if (mode === 'delogo') {
+  } else if (useUnblend && unblendPrep && maskInputIndex >= 0) {
+    filters.push(...buildVideoUnblendFilterChain(concatTag, 'v', maskInputIndex, unblendPrep.box, rimMaskInputIndex));
+  } else if (mode === 'delogo' || useUnblend) {
     const box = getWatermarkBox(width, height);
     filters.push(`[${concatTag}]delogo=x=${box.x}:y=${box.y}:w=${box.w}:h=${box.h}:show=0[v]`);
   }
@@ -282,7 +311,7 @@ export async function mergeVideos({
 /**
  * Xoá logo Gemini hoặc đè logo riêng cho 1 video đơn lẻ đã có sẵn
  */
-export async function removeWatermarkVideo(src, dest, { width, height, watermarkMode = 'delogo', watermarkText = '', watermarkImagePath = null, watermarkFontSize = 20 } = {}) {
+export async function removeWatermarkVideo(src, dest, { width, height, watermarkMode = 'unblend', watermarkText = '', watermarkImagePath = null, watermarkFontSize = 20 } = {}) {
   let w = width;
   let h = height;
   if (!w || !h) {
@@ -295,24 +324,30 @@ export async function removeWatermarkVideo(src, dest, { width, height, watermark
   const cy = box.y + Math.round(box.h / 2);
 
   const args = ['-y', '-i', src];
+  const hasBrandImage = watermarkMode === 'brand' && watermarkImagePath && fs.existsSync(watermarkImagePath);
+  const hasBrandText = watermarkMode === 'brand' && !hasBrandImage && Boolean(watermarkText?.trim());
+  const useUnblend = watermarkMode === 'unblend' || (watermarkMode === 'brand' && !hasBrandImage && !hasBrandText);
 
-  if (watermarkMode === 'brand') {
-    if (watermarkImagePath && fs.existsSync(watermarkImagePath)) {
-      args.push('-i', watermarkImagePath);
-      const imgW = Math.max(48, Math.round(box.w * 1.3));
-      args.push('-filter_complex', `[1:v]scale=${imgW}:-1[brand_logo];[0:v][brand_logo]overlay=x=${cx}-(overlay_w/2):y=${cy}-(overlay_h/2)[v]`, '-map', '[v]', '-map', '0:a?');
-    } else if (watermarkText?.trim()) {
-      const cleanText = watermarkText.trim().replace(/'/g, "\\'").replace(/:/g, "\\:");
-      const fsize = Number(watermarkFontSize) || 20;
-      args.push('-vf', `drawtext=text='${cleanText}':x=${cx}-(text_w/2):y=${cy}-(text_h/2):fontsize=${fsize}:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=8`, '-c:a', 'copy');
-    } else {
-      args.push('-vf', `delogo=x=${box.x}:y=${box.y}:w=${box.w}:h=${box.h}:show=0`, '-c:a', 'copy');
-    }
+  if (hasBrandImage) {
+    args.push('-i', watermarkImagePath);
+    const imgW = Math.max(48, Math.round(box.w * 1.3));
+    args.push('-filter_complex', `[1:v]scale=${imgW}:-1[brand_logo];[0:v][brand_logo]overlay=x=${cx}-(overlay_w/2):y=${cy}-(overlay_h/2)[v]`, '-map', '[v]', '-map', '0:a?', '-c:a', 'copy');
+  } else if (hasBrandText) {
+    const cleanText = watermarkText.trim().replace(/'/g, "\\'").replace(/:/g, "\\:");
+    const fsize = Number(watermarkFontSize) || 20;
+    args.push('-vf', `drawtext=text='${cleanText}':x=${cx}-(text_w/2):y=${cy}-(text_h/2):fontsize=${fsize}:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=8`, '-c:a', 'copy');
+  } else if (useUnblend) {
+    const prep = await prepareVideoUnblendMask({ width: w, height: h, sampleVideoPath: src, tmpDir: DIRS.tmp });
+    args.push('-i', prep.maskPath);
+    const rimIdx = prep.rimMaskPath && fs.existsSync(prep.rimMaskPath) ? 2 : -1;
+    if (rimIdx === 2) args.push('-i', prep.rimMaskPath);
+    const chain = buildVideoUnblendFilterChain('0:v', 'v', 1, prep.box, rimIdx).join(';');
+    args.push('-filter_complex', chain, '-map', '[v]', '-map', '0:a?', '-c:a', 'copy');
   } else {
     args.push('-vf', `delogo=x=${box.x}:y=${box.y}:w=${box.w}:h=${box.h}:show=0`, '-c:a', 'copy');
   }
 
-  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-movflags', '+faststart', dest);
+  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', dest);
   return run(ffmpegPath, args);
 }
 

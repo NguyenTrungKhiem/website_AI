@@ -3,7 +3,8 @@ import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
 import { db, save, DIRS, DATA_DIR, newId, mediaUrl, updateSettings } from './db.js';
-import { probe, cutClip, thumbnail, splitRanges, extractAudio, filmstrip, removeWatermarkVideo, cropImage, concatRanges, concatAudioSegments } from './ffmpeg.js';
+import { probe, cutClip, thumbnail, imageThumb, splitRanges, extractAudio, filmstrip, removeWatermarkVideo, cropImage, concatRanges, concatAudioSegments } from './ffmpeg.js';
+import { cleanGeminiWatermarkImage } from './geminiWatermark.js';
 import {
   createJob,
   createImportJob,
@@ -36,7 +37,8 @@ import { writeExercisePrompt, GYM_BASE_PROMPT, GYM_REWRITE_PROMPT } from './work
 import { lookPreviewSpec } from './workflows/video-thoi-trang-khong-voice-nam.js';
 import { createSplitJobs, onSplitJobSettled } from './setSplit.js';
 import { createRun, resumeRun, cancelRun, deleteRun, advanceAll, viewRun, replaceClipVideos, touchJob, importFlowVideoToRun, resyncRun, resyncRunAudio } from './workflows/runner.js';
-import { buildProductRows, saveRunProducts, buildWorkbook, exportFilename, frameSizeOf, suggestProductCode, runHasProducts, productInputsOf, productMetaOf, badgePrefsOf, defaultBrandLogoPrefs, codedImagesOf } from './productExport.js';
+import { buildProductRows, saveRunProducts, buildWorkbook, exportFilename, frameSizeOf, suggestProductCode, runHasProducts, productInputsOf, productMetaOf, badgePrefsOf, defaultBrandLogoPrefs, codedImagesOf, ensureCodedImages } from './productExport.js';
+import { syncRunExportFolder } from './exportFolder.js';
 import { createZipBuffer } from './zipPack.js';
 import { fetchShopeeOffer, testAffiliateCookie, affiliateStatus, showAffiliateBrowser, closeAffiliateBrowser } from './shopeeAffiliate.js';
 import { describeRates } from './shopeeOffer.js';
@@ -119,6 +121,11 @@ for (const a of db.assets) {
 }
 
 // ---------- Trạng thái tổng ----------
+const bustMedia = (p, ts) => {
+  const u = mediaUrl(p);
+  return u && ts ? `${u}?v=${ts}` : u;
+};
+
 const viewJob = (j) => {
   let manual = { manualPrompt: j.prompt || '', hasInputs: false, inputCount: 0 };
   try {
@@ -129,13 +136,17 @@ const viewJob = (j) => {
     range: rangeOf(j),
     videoUrl: mediaUrl(j.videoPath),
     imageUrls: (j.imagePaths || []).map(mediaUrl),
-    outputUrl: mediaUrl(j.outputPath),
-    thumbUrl: mediaUrl(j.thumbPath),
+    outputUrl: bustMedia(j.outputPath, j.watermarkCleanedAt),
+    thumbUrl: bustMedia(j.thumbPath, j.watermarkCleanedAt),
     manualPrompt: manual.manualPrompt,
     hasInputs: manual.hasInputs,
     inputCount: manual.inputCount,
     flowProjectUrl: db.settings.flowProjectUrl || '',
-    attempts: j.attempts.map((a) => ({ ...a, outputUrl: mediaUrl(a.outputPath), thumbUrl: mediaUrl(a.thumbPath) })),
+    attempts: j.attempts.map((a) => ({
+      ...a,
+      outputUrl: bustMedia(a.outputPath, j.watermarkCleanedAt),
+      thumbUrl: bustMedia(a.thumbPath, j.watermarkCleanedAt),
+    })),
   };
 };
 
@@ -163,7 +174,11 @@ app.get('/api/state', (req, res) => {
     assets: db.assets.map((a) => ({ ...a, url: mediaUrl(a.path) })),
     jobs: db.jobs.map(viewJob),
     audios: db.audios.map((a) => ({ ...a, url: mediaUrl(a.path) })),
-    merges: db.merges.map((m) => ({ ...m, url: mediaUrl(m.outputPath), thumbUrl: mediaUrl(m.thumbPath) })),
+    merges: db.merges.map((m) => ({
+      ...m,
+      url: bustMedia(m.outputPath, m.watermarkCleanedAt),
+      thumbUrl: bustMedia(m.thumbPath, m.watermarkCleanedAt),
+    })),
     runs: db.runs.map(viewRun),
     workflows: listWorkflows(),
     posts: db.posts,
@@ -306,6 +321,9 @@ app.post('/api/workflows/video-thoi-trang-khong-voice-nam/look-from-flow', wrap(
   const result = await flow.downloadLatestFromFlow(dest, 'image', () => {}, {
     imageQuality: flow.resolveDownloadImageQuality({ jobQuality: spec.meta.imageQuality || null }),
   });
+  if (db.settings.autoCleanGeminiWatermark !== false) {
+    await cleanGeminiWatermarkImage(dest, dest).catch(() => {});
+  }
   const n = db.assets.filter((x) => x.lookSig === spec.meta.lookPreview).length + 1;
   const asset = {
     id,
@@ -642,6 +660,9 @@ app.post('/api/assets/:id/clean-from-flow', wrap(async (req, res) => {
   const result = await flow.downloadLatestFromFlow(dest, 'image', (src) => { flowSrc = src; }, {
     imageQuality: flow.resolveDownloadImageQuality(),
   });
+  if (db.settings.autoCleanGeminiWatermark !== false) {
+    await cleanGeminiWatermarkImage(dest, dest).catch(() => {});
+  }
   const base = (a.name || 'ảnh').replace(/ \((Flow|Mặt sau Flow)\)( #\d+)?$/, '');
   const n = db.assets.filter((x) => x.fromAssetId === a.id).length + 1;
   const asset = {
@@ -723,6 +744,9 @@ app.post('/api/assets/:id/back-from-flow', wrap(async (req, res) => {
   const result = await flow.downloadLatestFromFlow(dest, 'image', (src) => { flowSrc = src; }, {
     imageQuality: flow.resolveDownloadImageQuality(),
   });
+  if (db.settings.autoCleanGeminiWatermark !== false) {
+    await cleanGeminiWatermarkImage(dest, dest).catch(() => {});
+  }
   const base = a.name.replace(/ \((Flow|Mặt sau Flow)\)( #\d+)?$/, '');
   const n = db.assets.filter((x) => x.fromAssetId === a.id).length + 1;
   const asset = {
@@ -1366,6 +1390,7 @@ app.post('/api/merges/:id/delogo', wrap(async (req, res) => {
   if (!m) throw new Error('Không tìm thấy video ghép');
   if (m.status !== 'done' || !fs.existsSync(m.outputPath)) throw new Error('Video chưa ghép xong hoặc file không còn');
 
+  const mode = req.body?.watermarkMode || db.settings.watermarkMode || 'unblend';
   const tmpOut = m.outputPath.replace(/\.mp4$/, '-delogo.mp4');
   let watermarkImagePath = null;
   if (db.settings.watermarkImageId) {
@@ -1373,16 +1398,160 @@ app.post('/api/merges/:id/delogo', wrap(async (req, res) => {
     if (asset?.path && fs.existsSync(asset.path)) watermarkImagePath = asset.path;
   }
   await removeWatermarkVideo(m.outputPath, tmpOut, {
-    watermarkMode: db.settings.watermarkMode || 'delogo',
+    watermarkMode: mode,
     watermarkText: db.settings.watermarkText || '',
     watermarkImagePath,
     watermarkFontSize: db.settings.watermarkFontSize || 20,
   });
   fs.renameSync(tmpOut, m.outputPath);
-  m.watermarkRemoved = true;
-  m.watermarkMode = db.settings.watermarkMode || 'delogo';
+  m.watermarkRemoved = mode !== 'off';
+  m.watermarkMode = mode;
+  m.watermarkCleanedAt = Date.now();
   save();
   res.json({ ok: true, merge: m });
+}));
+
+// ---------- Xoá sạch watermark Gemini / Google Flow không làm mờ (Ảnh & Video cũ + Công cụ xoá ảnh lẻ) ----------
+
+app.post('/api/jobs/:id/remove-watermark', wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) throw new Error('Không tìm thấy job');
+  if (!job.outputPath || !fs.existsSync(job.outputPath)) throw new Error('Job chưa có file kết quả');
+
+  const isImage = job.type === 'image';
+  if (isImage) {
+    const result = await cleanGeminiWatermarkImage(job.outputPath, job.outputPath);
+    if (result.applied) {
+      const thumb = job.thumbPath || job.outputPath.replace(/\.[^.]+$/, '.jpg');
+      await imageThumb(job.outputPath, thumb).catch(() => {});
+      job.thumbPath = thumb;
+      job.watermarkCleanedAt = Date.now();
+      // Nếu job thuộc 1 đợt chạy có ảnh đã in mã sản phẩm -> xoá cache cũ để in lại trên ảnh sạch
+      if (job.runId) {
+        const run = db.runs.find((r) => r.id === job.runId);
+        if (run?.codedOutputs) {
+          for (const [k, rec] of Object.entries(run.codedOutputs)) {
+            if (rec?.path) rm(rec.path);
+            delete run.codedOutputs[k];
+          }
+          await ensureCodedImages(run).catch(() => {});
+        }
+        if (run) await syncRunExportFolder(run).catch(() => {});
+      }
+      save();
+    }
+    res.json({ ok: true, isImage: true, ...result, job: viewJob(job) });
+    return;
+  }
+
+  const mode = req.body?.watermarkMode || db.settings.watermarkMode || 'unblend';
+  const tmpOut = job.outputPath.replace(/\.[^.]+$/, '-wmclean.mp4');
+  let watermarkImagePath = null;
+  if (db.settings.watermarkImageId) {
+    const asset = db.assets.find((a) => a.id === db.settings.watermarkImageId);
+    if (asset?.path && fs.existsSync(asset.path)) watermarkImagePath = asset.path;
+  }
+  await removeWatermarkVideo(job.outputPath, tmpOut, {
+    watermarkMode: mode,
+    watermarkText: db.settings.watermarkText || '',
+    watermarkImagePath,
+    watermarkFontSize: db.settings.watermarkFontSize || 20,
+  });
+  fs.renameSync(tmpOut, job.outputPath);
+  const thumb = job.thumbPath || job.outputPath.replace(/\.[^.]+$/, '.jpg');
+  await thumbnail(job.outputPath, thumb).catch(() => {});
+  job.watermarkCleanedAt = Date.now();
+  save();
+  res.json({ ok: true, isImage: false, applied: true, mode, job: viewJob(job) });
+}));
+
+// Quét và xoá sạch ngôi sao Gemini hàng loạt cho tất cả ảnh kết quả trong 1 đợt chạy Lookbook / Concept FB cũ
+app.post('/api/runs/:id/remove-watermark', wrap(async (req, res) => {
+  const run = db.runs.find((r) => r.id === req.params.id);
+  if (!run) throw new Error('Không tìm thấy đợt chạy');
+
+  const imageJobs = db.jobs.filter(
+    (j) => j.runId === run.id && j.type === 'image' && j.status === 'done' && j.outputPath && fs.existsSync(j.outputPath),
+  );
+  let cleaned = 0;
+  let alreadyClean = 0;
+  let failed = 0;
+  const details = [];
+
+  for (const job of imageJobs) {
+    try {
+      const r = await cleanGeminiWatermarkImage(job.outputPath, job.outputPath);
+      if (r.applied) {
+        cleaned++;
+        const thumb = job.thumbPath || job.outputPath.replace(/\.[^.]+$/, '.jpg');
+        await imageThumb(job.outputPath, thumb).catch(() => {});
+        job.thumbPath = thumb;
+        job.watermarkCleanedAt = Date.now();
+      } else {
+        alreadyClean++;
+      }
+      details.push({ jobId: job.id, applied: r.applied, alpha: r.alpha, score: r.score, elapsedMs: r.elapsedMs });
+    } catch (e) {
+      failed++;
+      details.push({ jobId: job.id, applied: false, error: e.message });
+    }
+  }
+
+  // Nếu có ảnh đã in mã sản phẩm -> làm mới lại trên ảnh vừa xoá sạch logo
+  if (cleaned > 0 && run.codedOutputs) {
+    for (const [k, rec] of Object.entries(run.codedOutputs)) {
+      if (rec?.path) rm(rec.path);
+      delete run.codedOutputs[k];
+    }
+    if (run.products) {
+      for (const entry of Object.values(run.products)) {
+        if (entry?.coded?.path) rm(entry.coded.path);
+        if (entry) entry.coded = null;
+      }
+    }
+    await ensureCodedImages(run).catch(() => {});
+  }
+  if (cleaned > 0) {
+    await syncRunExportFolder(run).catch(() => {});
+    save();
+  }
+
+  res.json({ ok: true, total: imageJobs.length, cleaned, alreadyClean, failed, details });
+}));
+
+// Công cụ độc lập kiểu BeautyPlus: tải lên ảnh Gemini/Flow bất kỳ -> xoá sạch không làm mờ -> trả link Trước/Sau
+function pruneOldWatermarkTmpFiles() {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(DIRS.tmp)) {
+      if (!name.startsWith('wm-tool-')) continue;
+      const full = path.join(DIRS.tmp, name);
+      const st = fs.statSync(full);
+      if (now - st.mtimeMs > 2 * 60 * 60 * 1000) fs.unlinkSync(full);
+    }
+  } catch {}
+}
+
+app.post('/api/tools/remove-gemini-watermark', upload.single('file'), wrap(async (req, res) => {
+  if (!req.file?.path) throw new Error('Chưa chọn file ảnh để xoá watermark');
+  pruneOldWatermarkTmpFiles();
+  const id = newId();
+  let ext = path.extname(req.file.originalname || req.file.filename || '.png').toLowerCase();
+  if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) ext = '.png';
+
+  const beforePath = path.join(DIRS.tmp, `wm-tool-${id}-before${ext}`);
+  const afterPath = path.join(DIRS.tmp, `wm-tool-${id}-after${ext}`);
+  fs.renameSync(req.file.path, beforePath);
+
+  const result = await cleanGeminiWatermarkImage(beforePath, afterPath, { copyIfClean: true });
+  const origBase = path.parse(req.file.originalname || 'image').name;
+  res.json({
+    ok: true,
+    ...result,
+    beforeUrl: mediaUrl(beforePath),
+    afterUrl: mediaUrl(afterPath),
+    downloadName: `${origBase}-clean${ext}`,
+  });
 }));
 
 app.delete('/api/merges/:id', wrap(async (req, res) => {
@@ -1480,7 +1649,7 @@ const findProductRun = (id) => {
 app.get('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
   const dfltLogo = defaultBrandLogoPrefs();
-  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam') ? 'male' : 'female';
+  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam' || run.workflow === 'anh-ngoai-nam') ? 'male' : 'female';
   res.json({
     mode: productInputsOf(run.workflow).mode,
     rows: buildProductRows(run),
@@ -1496,7 +1665,7 @@ app.get('/api/runs/:id/products', wrap(async (req, res) => {
 // (anh-model.js stage 'badge'); remerge = true khi có bước phải làm lại
 app.put('/api/runs/:id/products', wrap(async (req, res) => {
   const run = findProductRun(req.params.id);
-  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam') ? 'male' : 'female';
+  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam' || run.workflow === 'anh-ngoai-nam') ? 'male' : 'female';
   const rows = saveRunProducts(run, req.body?.products, {
     badgePrefs: req.body?.badgePrefs || null,
     saveBrandLogoDefault: !!req.body?.saveBrandLogoDefault,
@@ -1546,6 +1715,196 @@ function runDoneOutputs(run, { useCoded = true } = {}) {
       };
     });
 }
+
+// ---------- Nạp trực tiếp ảnh ngoài (ChatGPT / máy tính) -> tạo bộ ảnh 0s không qua Flow để gắn mã & xuất Excel ----------
+
+function safeImageExt(originalname, fallbackPath) {
+  let ext = path.extname(originalname || fallbackPath || '.png').toLowerCase();
+  if (['.jfif', '.jif', '.jpe'].includes(ext)) ext = '.jpg';
+  if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) ext = '.png';
+  return ext;
+}
+
+async function appendExternalFilesToRun(run, files, { linkedProductAssetId = null, isMale = false } = {}) {
+  const slotKey = isMale ? 'set' : 'dress';
+  const linkedAsset = linkedProductAssetId
+    ? db.assets.find((a) => a.id === linkedProductAssetId && fs.existsSync(a.path))
+    : null;
+
+  run.inputs ||= {};
+  run.inputs.modelOutfits = Array.isArray(run.inputs.modelOutfits) ? run.inputs.modelOutfits : [];
+  run.stages ||= {};
+  run.stages._jobs ||= {};
+
+  const startPos = run.inputs.modelOutfits.length;
+  const createdOutfits = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (!f?.path || !fs.existsSync(f.path)) continue;
+    const pos = startPos + createdOutfits.length;
+    const ext = safeImageExt(f.originalname, f.path);
+    const cleanTitle = path.parse(f.originalname || `Anh-${pos + 1}`).name.trim() || `Ảnh #${pos + 1}`;
+
+    const jobId = newId();
+    const outFile = path.join(DIRS.outputs, `image-${jobId}-v1${ext}`);
+    fs.mkdirSync(DIRS.outputs, { recursive: true });
+    fs.renameSync(f.path, outFile);
+
+    const thumbFile = outFile.replace(/\.[^.]+$/, '.jpg');
+    await imageThumb(outFile, thumbFile).catch(() => {});
+
+    let productAssetId = linkedAsset?.id || null;
+    if (!productAssetId) {
+      const assetId = newId();
+      const assetFile = path.join(DIRS.assets, `${assetId}${ext}`);
+      fs.copyFileSync(outFile, assetFile);
+      db.assets.unshift({
+        id: assetId,
+        kind: 'product',
+        name: cleanTitle,
+        path: assetFile,
+        staging: true,
+        externalImport: true,
+        createdAt: Date.now(),
+      });
+      productAssetId = assetId;
+    }
+
+    const outfitId = `ext_${pos + 1}_${newId().slice(0, 4)}`;
+    const now = Date.now();
+    const job = {
+      id: jobId,
+      type: 'image',
+      batchId: null,
+      runId: run.id,
+      stage: 'render',
+      parentJobId: null,
+      sourceRange: null,
+      videoPath: null,
+      videoLabel: linkedAsset ? `${linkedAsset.name} (#${pos + 1})` : cleanTitle,
+      assets: {},
+      imagePaths: null,
+      template: null,
+      meta: { outfitId, outfitIndex: pos, externalImport: true },
+      prompt: '',
+      rawPrompt: false,
+      status: 'done',
+      error: null,
+      attempts: [{
+        n: 1,
+        status: 'done',
+        engine: 'external-import',
+        outputPath: outFile,
+        thumbPath: fs.existsSync(thumbFile) ? thumbFile : outFile,
+        startedAt: now,
+        finishedAt: now,
+        note: `Tải ảnh từ máy: ${f.originalname || cleanTitle}`,
+      }],
+      outputPath: outFile,
+      thumbPath: fs.existsSync(thumbFile) ? thumbFile : outFile,
+      createdAt: now,
+    };
+    db.jobs.unshift(job);
+
+    const outfit = { id: outfitId, items: { [slotKey]: productAssetId }, style: '' };
+    run.inputs.modelOutfits.push(outfit);
+    run.stages._jobs[`render:${pos}:${outfitId}`] = jobId;
+    createdOutfits.push(outfit);
+  }
+
+  return createdOutfits;
+}
+
+app.post('/api/workflows/external-images/create', upload.array('files', 50), wrap(async (req, res) => {
+  const files = req.files || [];
+  if (!files.length) throw new Error('Chưa chọn ảnh nào để tải lên');
+  const isMale = String(req.body?.gender || '').toLowerCase() === 'male';
+  const workflowId = isMale ? 'anh-ngoai-nam' : 'anh-ngoai-nu';
+  const name = String(req.body?.name || '').trim().slice(0, 120);
+  const linkedProductAssetId = String(req.body?.linkedProductAssetId || '').trim() || null;
+  const defaultNoCode = req.body?.defaultNoCode !== '0' && req.body?.defaultNoCode !== 'false';
+
+  const now = Date.now();
+  const run = {
+    id: newId(),
+    workflow: workflowId,
+    name: name || `Bộ ảnh ngoài (${files.length} ảnh)`,
+    sourceId: null,
+    clipIds: [],
+    inputs: { modelOutfits: [] },
+    clipInputs: {},
+    options: {},
+    prompts: {},
+    status: 'done',
+    stage: null,
+    error: null,
+    stages: {
+      render: { status: 'done' },
+      badge: { status: 'skipped' },
+      _jobs: {},
+    },
+    products: {},
+    codedOutputs: {},
+    createdAt: now,
+    finishedAt: now,
+  };
+  run.badgePrefs = {
+    ...badgePrefsOf(run),
+    showCode: !defaultNoCode,
+  };
+
+  try {
+    const added = await appendExternalFilesToRun(run, files, { linkedProductAssetId, isMale });
+    if (!added.length) throw new Error('Không nạp được file ảnh hợp lệ nào');
+  } catch (e) {
+    for (const f of files) {
+      if (f?.path && fs.existsSync(f.path)) rm(f.path);
+    }
+    throw e;
+  }
+
+  db.runs.unshift(run);
+  save();
+  await syncRunExportFolder(run, { useCoded: true }).catch(() => {});
+  res.json({ ok: true, runId: run.id, count: run.inputs.modelOutfits.length, run: viewRun(run) });
+}));
+
+app.post('/api/runs/:id/external-images/add', upload.array('files', 50), wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  if (run.workflow !== 'anh-ngoai-nu' && run.workflow !== 'anh-ngoai-nam') {
+    throw new Error('Chỉ hỗ trợ thêm ảnh trực tiếp cho bộ "Ảnh ngoài & Excel"');
+  }
+  const files = req.files || [];
+  if (!files.length) throw new Error('Chưa chọn ảnh nào để thêm');
+  const isMale = run.workflow === 'anh-ngoai-nam';
+  const linkedProductAssetId = String(req.body?.linkedProductAssetId || '').trim() || null;
+
+  const added = await appendExternalFilesToRun(run, files, { linkedProductAssetId, isMale });
+  save();
+  await syncRunExportFolder(run, { useCoded: true }).catch(() => {});
+  res.json({ ok: true, added: added.length, run: viewRun(run) });
+}));
+
+// Tạo / cập nhật thư mục ảnh đăng (.jpg 01..N) riêng cho đợt chạy / concept này
+app.post('/api/runs/:id/export-folder', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const useCoded = req.body?.coded !== false;
+  const format = req.body?.format === 'png' ? 'png' : 'jpg';
+  const info = await syncRunExportFolder(run, { useCoded, format });
+  res.json({ ok: true, ...info });
+}));
+
+// Đồng bộ ảnh mới nhất vào thư mục của đợt chạy / concept và mở ngay trong Windows Explorer
+app.post('/api/runs/:id/open-export-folder', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const useCoded = req.body?.coded !== false;
+  const format = req.body?.format === 'png' ? 'png' : 'jpg';
+  const info = await syncRunExportFolder(run, { useCoded, format });
+  if (!info.count) throw new Error('Chưa có ảnh kết quả nào hoàn thành để mở thư mục');
+  openFolderInExplorer(info.dirPath);
+  res.json({ ok: true, ...info });
+}));
 
 app.get('/api/runs/:id/tiktok-zip', wrap(async (req, res) => {
   const run = findRun(req.params.id);

@@ -886,9 +886,10 @@ async function uploadFiles(page, files, settings) {
   // video upload không mang /u/N/ nên bị gửi theo tài khoản mặc định u/0)
   const uploadErrors = [];
   const onResponse = async (res) => {
-    if (!/\/upload\/v\d+\/flow\/upload\//.test(res.url()) || res.status() < 400) return;
+    const u = res.url();
+    if (!/\/upload\/v\d+\/flow\/upload\/|uploadUserImage|uploadImage|media:upload/i.test(u) || res.status() < 400) return;
     let body = '';
-    try { body = (await res.text()).slice(0, 200); } catch {}
+    try { body = (await res.text()).slice(0, 300); } catch {}
     uploadErrors.push({ status: res.status(), body });
   };
   page.on('response', onResponse);
@@ -906,6 +907,12 @@ function uploadErrorMessage(err, page) {
       (multi
         ? ' Cửa sổ Chrome của Flow đang đăng nhập nhiều tài khoản Google và dự án thuộc tài khoản phụ (/u/1/…), nhưng Flow gửi video theo tài khoản mặc định. Cách sửa: trong cửa sổ Chrome của Flow, đăng xuất tài khoản cũ (chỉ giữ tài khoản dùng cho Flow), rồi xoá ô "Dự án Flow dùng chung" trong Cài đặt để web tạo dự án mới, bấm Thử lại.'
         : ' Kiểm tra dự án trong Cài đặt có thuộc đúng tài khoản đang đăng nhập không (xoá ô "Dự án Flow dùng chung" để tạo dự án mới).');
+  }
+  if (/minor|child|underage/i.test(err.body)) {
+    return `Flow từ chối ảnh này do bộ lọc an toàn (nhận nhầm người trong ảnh giống trẻ vị thành niên / khuôn mặt nhắm mắt). Hãy bỏ chọn ảnh này hoặc đổi ảnh nền khác.`;
+  }
+  if (/prominent|celebrity|policy|safety|unsafe/i.test(err.body)) {
+    return `Flow từ chối tải ảnh lên do bộ lọc chính sách an toàn của Google (${err.body.slice(0, 120)}). Hãy bỏ chọn ảnh này hoặc làm sạch nền bằng tay.`;
   }
   return `Flow báo lỗi khi tải file lên (HTTP ${err.status}): ${err.body || 'không rõ'}`;
 }
@@ -942,6 +949,10 @@ async function doUpload(page, files, settings, uploadErrors) {
     for (;;) {
       if (uploadErrors.length) throw new Error(uploadErrorMessage(uploadErrors[0], page));
       if (await option.count().catch(() => 0)) break;
+      const pageErr = await detectFlowPageError(page);
+      if (pageErr && /failed to upload|upload failed|unable to upload|policy|violat/i.test(pageErr)) {
+        throw new Error(`Flow từ chối tải ${path.basename(f)} lên (${pageErr}). Thường do bộ lọc an toàn của Google Flow (ảnh nhắm mắt / khuôn mặt giống trẻ vị thành niên / chính sách nội dung) — hãy bỏ chọn ảnh này hoặc nạp nền sạch thủ công.`);
+      }
       if ((await failedTile.count().catch(() => 0)) > failedBefore[name]) {
         throw new Error(`Flow báo "Video upload failed" cho ${path.basename(f)}. Nếu cửa sổ Chrome của Flow đang đăng nhập nhiều tài khoản Google, hãy đăng xuất tài khoản cũ rồi thử lại.`);
       }

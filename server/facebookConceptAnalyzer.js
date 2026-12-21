@@ -101,7 +101,9 @@ export function parseConceptAnalysisJson(rawText, codeBlocks = []) {
 
 function buildAnalysisPrompt({ authorName = '', caption = '', batchIndexes = [], includeConceptMeta = false }) {
   const listDesc = batchIndexes.map((idx, pos) => `Attached Image ${pos + 1} -> photoIndex ${idx}`).join('; ');
-  return `You are a master fashion photography director, cinematographer, facial-expression coach, prop stylist, lighting gaffer, and body-pose choreographer performing deep 6-layer reverse engineering of reference social concept photos.
+  return `Phân tích ngay giúp tôi bộ ảnh mẫu đính kèm bên dưới theo đúng yêu cầu chi tiết sau đây nhé (trả lời thẳng và nhanh):
+
+You are a master fashion photography director, cinematographer, facial-expression coach, prop stylist, lighting gaffer, and body-pose choreographer performing deep 6-layer reverse engineering of reference social concept photos.
 
 Context:
 - Source Author: ${authorName || 'Unknown'}
@@ -168,7 +170,9 @@ Return ONLY ONE valid JSON code block (\`\`\`json ... \`\`\`) with zero conversa
     }
   ]
 }
-\`\`\``;
+\`\`\`
+
+Phân tích ngay giúp tôi các ảnh đính kèm trên và trả về đúng 1 khối JSON hoàn chỉnh nhé.`;
 }
 
 /**
@@ -182,7 +186,8 @@ export async function analyzeFacebookConceptPhotos({
   caption = '',
   engine = db.settings?.fbConceptAnalyzerEngine || 'gemini-web',
   modelName = db.settings?.fbConceptWebModel || 'Neon',
-  thinkingLevel = db.settings?.fbConceptThinkingLevel || 'Cao',
+  thinkingLevel = db.settings?.fbConceptThinkingLevel || 'Trung bình',
+  manualSubmit = true,
   geminiWebUrl = db.settings?.geminiWebUrl || DEFAULT_GEMINI_WEB_URL,
   runWeb = runGeminiWebPrompt,
   onProgress = () => {},
@@ -211,7 +216,7 @@ export async function analyzeFacebookConceptPhotos({
     };
   }
 
-  const BATCH_SIZE = useWebEngine ? 2 : 4;
+  const BATCH_SIZE = useWebEngine ? 5 : 4;
   for (let start = 0; start < validPhotos.length; start += BATCH_SIZE) {
     const chunk = validPhotos.slice(start, start + BATCH_SIZE);
     const includeMeta = start === 0;
@@ -231,6 +236,7 @@ export async function analyzeFacebookConceptPhotos({
           prompt: promptText,
           modelName,
           thinkingLevel,
+          manualSubmit,
           url: geminiWebUrl,
           timeoutMs: 300_000,
           expectJson: true,
@@ -244,7 +250,7 @@ export async function analyzeFacebookConceptPhotos({
         }
       } catch (err) {
         const msg = String(err?.message || '');
-        if (/Chưa đăng nhập Google|CAPTCHA|Không tìm thấy Chrome|Không thấy model|Không thấy nút đính kèm|Không thấy ô nhập prompt/i.test(msg)) {
+        if (/Chưa đăng nhập Google|CAPTCHA|Không tìm thấy Chrome|Không (?:tìm )?thấy model|Không (?:tìm )?thấy nút đính kèm|Không (?:tìm )?thấy ô nhập prompt/i.test(msg)) {
           throw err;
         }
         console.warn(`[FB Concept Analyzer · Neon Web] Lỗi phân tích lô ${start + 1}:`, msg);

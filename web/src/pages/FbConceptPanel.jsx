@@ -32,7 +32,7 @@ const POSTURE_LABELS = {
   crouching: 'Ngồi xổm',
 };
 
-function ConceptDetailModal({ concept, thinkingLevel = 'Cao', onClose, onApply, onNeedGeminiLogin, onOpenGeminiLogin, refresh }) {
+function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, thinkingLevel = 'Trung bình', onChangeThinkingLevel, onClose, onApply, onNeedGeminiLogin, onOpenGeminiLogin, refresh }) {
   const { busy, error, run } = useAction();
   const [title, setTitle] = useState(concept.title || '');
   const [showCleaned, setShowCleaned] = useState(false);
@@ -84,8 +84,9 @@ function ConceptDetailModal({ concept, thinkingLevel = 'Cao', onClose, onApply, 
     try {
       const updated = await api.reanalyzeFbConcept(concept.id, {
         engine: 'gemini-web',
-        modelName: 'Neon',
+        modelName,
         thinkingLevel,
+        manualSubmit: true,
       });
       setLocalPhotos(updated.photos || []);
       setTitle(updated.title || '');
@@ -132,11 +133,44 @@ function ConceptDetailModal({ concept, thinkingLevel = 'Cao', onClose, onApply, 
                 {showCleaned ? '🖼️ Đang xem nền sạch' : '✨ Xem nền đã xoá người'}
               </button>
             )}
-            <button type="button" className="small-btn primary-outline" disabled={busy} onClick={reanalyze} title={`Dùng Playwright mở ngầm https://gemini.google.com/app (Model Neon · Tư duy ${thinkingLevel}) phân tích chuyên sâu 4 lớp`}>
-              {busy ? '⏳ Neon đang phân tích…' : `✨ Phân tích lại (Neon · ${thinkingLevel})`}
+            {onChangeModelName && (
+              <select
+                className="small"
+                style={{ padding: '4px 6px' }}
+                disabled={busy}
+                value={modelName}
+                onChange={(e) => onChangeModelName(e.target.value)}
+                title="Chọn model trên Gemini Web (Neon chuyên sâu hoặc Heli nhanh)"
+              >
+                <option value="Neon">Model: Neon</option>
+                <option value="Heli">Model: Heli (Nhanh)</option>
+              </select>
+            )}
+            {onChangeThinkingLevel && modelName === 'Neon' && (
+              <select
+                className="small"
+                style={{ padding: '4px 6px' }}
+                disabled={busy}
+                value={thinkingLevel}
+                onChange={(e) => onChangeThinkingLevel(e.target.value)}
+                title="Chọn mức tư duy Neon (Trung bình hoặc Thấp trả lời nhanh hơn nhiều so với Cao)"
+              >
+                <option value="Trung bình">Tư duy: Trung bình (Nhanh)</option>
+                <option value="Thấp">Tư duy: Thấp (Siêu nhanh)</option>
+                <option value="Cao">Tư duy: Cao (Chuyên sâu)</option>
+              </select>
+            )}
+            <button type="button" className="small-btn primary-outline" disabled={busy} onClick={reanalyze} title="Hệ thống tự gắn ảnh & dán sẵn prompt vào cửa sổ Chrome Gemini (5 ảnh/lô), bạn chỉ cần bấm nút Gửi (↑)">
+              {busy ? '⏳ Chờ bạn bấm Gửi (↑) trên Chrome Gemini…' : `✨ Phân tích lại (${modelName}${modelName === 'Neon' ? ` · ${thinkingLevel}` : ''})`}
             </button>
           </div>
         </div>
+
+        {busy && (
+          <div className="merge-note busy small">
+            🪟 <b>Chế độ bán tự động:</b> Hệ thống đang tự tải ảnh (tối đa 5 ảnh/lô) &amp; điền sẵn prompt vào cửa sổ <b>Chrome Gemini</b> — bạn chỉ cần <b>bấm nút Gửi (↑)</b> trên Chrome, app sẽ tự đọc kết quả JSON và lưu lại!
+          </div>
+        )}
 
         {neonBanner && (
           <div className="fb-login-alert stack">
@@ -253,8 +287,11 @@ export default function FbConceptPanel({
   const { busy, error, run, setError } = useAction();
   const [fbStatus, setFbStatus] = useState(null);
   const [gemStatus, setGemStatus] = useState(null);
+  const [modelName, setModelName] = useState(() => {
+    try { return localStorage.getItem('wv_fb_gemini_model') || 'Neon'; } catch { return 'Neon'; }
+  });
   const [thinkingLevel, setThinkingLevel] = useState(() => {
-    try { return localStorage.getItem('wv_fb_neon_thinking') || 'Cao'; } catch { return 'Cao'; }
+    try { return localStorage.getItem('wv_fb_neon_thinking') || 'Trung bình'; } catch { return 'Trung bình'; }
   });
   const [showImporter, setShowImporter] = useState(false);
   const [importText, setImportText] = useState('');
@@ -287,6 +324,10 @@ export default function FbConceptPanel({
     refreshGemStatus();
   }, [wfId]);
 
+  const changeModelName = (val) => {
+    setModelName(val);
+    try { localStorage.setItem('wv_fb_gemini_model', val); } catch {}
+  };
   const changeThinkingLevel = (val) => {
     setThinkingLevel(val);
     try { localStorage.setItem('wv_fb_neon_thinking', val); } catch {}
@@ -335,8 +376,9 @@ export default function FbConceptPanel({
       gender,
       allowPreviewFallback,
       engine: 'gemini-web',
-      modelName: 'Neon',
+      modelName,
       thinkingLevel,
+      manualSubmit: true,
     });
     if (!res.ok) {
       if (res.needGeminiLogin) {
@@ -427,13 +469,23 @@ export default function FbConceptPanel({
           </span>
         </div>
         <div className="row gap-xs" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-          <label className="row small" style={{ gap: 4, alignItems: 'center' }} title="Mức độ tư duy của Model Neon khi phân tích góc máy, ánh sáng & tư thế">
-            <span className="muted">Tư duy Neon:</span>
-            <select className="small" style={{ padding: '4px 6px' }} value={thinkingLevel} onChange={(e) => changeThinkingLevel(e.target.value)}>
-              <option value="Cao">Cao (Chuyên sâu)</option>
-              <option value="Trung bình">Trung bình (Nhanh)</option>
+          <label className="row small" style={{ gap: 4, alignItems: 'center' }} title="Chọn model trên Gemini Web">
+            <span className="muted">Model:</span>
+            <select className="small" style={{ padding: '4px 6px' }} value={modelName} onChange={(e) => changeModelName(e.target.value)}>
+              <option value="Neon">Neon</option>
+              <option value="Heli">Heli (Nhanh)</option>
             </select>
           </label>
+          {modelName === 'Neon' && (
+            <label className="row small" style={{ gap: 4, alignItems: 'center' }} title="Mức độ tư duy của Model Neon khi phân tích góc máy, ánh sáng & tư thế">
+              <span className="muted">Tư duy:</span>
+              <select className="small" style={{ padding: '4px 6px' }} value={thinkingLevel} onChange={(e) => changeThinkingLevel(e.target.value)}>
+                <option value="Trung bình">Trung bình (Nhanh · Khuyên dùng)</option>
+                <option value="Thấp">Thấp (Siêu nhanh)</option>
+                <option value="Cao">Cao (Chuyên sâu · Lâu hơn)</option>
+              </select>
+            </label>
+          )}
           <button type="button" className="small-btn" disabled={busy} onClick={openGeminiLogin} title="Mở Chrome https://gemini.google.com/app (profile riêng data/gemini-chrome) để đăng nhập Google 1 lần dùng Model Neon">
             🧠 Mở Chrome Gemini (Neon)
           </button>
@@ -659,7 +711,10 @@ export default function FbConceptPanel({
       {detailConcept && (
         <ConceptDetailModal
           concept={detailConcept}
+          modelName={modelName}
+          onChangeModelName={changeModelName}
           thinkingLevel={thinkingLevel}
+          onChangeThinkingLevel={changeThinkingLevel}
           onClose={() => setDetailId(null)}
           onApply={selectConcept}
           onNeedGeminiLogin={(msg) => setNeedGeminiMsg(msg)}

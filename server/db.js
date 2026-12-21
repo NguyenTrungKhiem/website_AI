@@ -15,6 +15,7 @@ export const DIRS = {
   merged: path.join(DATA_DIR, 'merged'),
   tmp: path.join(DATA_DIR, 'tmp'),
   fbConcepts: path.join(DATA_DIR, 'fb-concepts'),
+  exportSlides: path.join(DATA_DIR, 'export-slides'),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
@@ -42,7 +43,9 @@ const DEFAULT_SETTINGS = {
   productCleanPrompt: '', // prompt tạo lại ảnh sản phẩm sạch; trống = mặc định (server/prompts.js)
   zernioApiKey: '', // API key từ Zernio để kết nối và lên lịch đăng đa nền tảng
   removeWatermark: true, // Tự động xoá logo Gemini / Google Flow khi ghép video
-  watermarkMode: 'delogo', // 'delogo' (nội suy xoá) | 'brand' (đè logo riêng) | 'off'
+  autoCleanGeminiWatermark: true, // Tự động xoá sạch ngôi sao Gemini không làm mờ trên mọi ảnh Flow tải về (Reverse-Alpha)
+  watermarkMode: 'unblend', // 'unblend' (khử ngược Alpha không mờ) | 'brand' (đè logo riêng) | 'delogo' (nội suy cũ) | 'off'
+  watermarkEngineVersion: 2, // Đánh dấu nâng cấp 1 lần từ 'delogo' cũ sang 'unblend' không làm mờ
   watermarkType: 'text', // 'text' | 'image'
   watermarkText: '', // ví dụ '@bubine1601' hoặc tên Shop
   watermarkImageId: '', // ID của ảnh logo trong thư viện assets
@@ -75,7 +78,7 @@ const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], 
 // Cài đặt của Gemini API cũ (đã bỏ) -> xoá khỏi db.json cũ
 const REMOVED_SETTINGS = ['resolution', 'task', 'imageModel', 'concurrency'];
 
-const DATA_SUBDIR_RE = /^(?:[A-Za-z]:[\\/]|\/).*?[\\/]data[\\/]((?:sources|clips|assets|cleaned-backgrounds|outputs|audio|merged|tmp|fb-concepts)(?:[\\/].*)?)$/i;
+const DATA_SUBDIR_RE = /^(?:[A-Za-z]:[\\/]|\/).*?[\\/]data[\\/]((?:sources|clips|assets|cleaned-backgrounds|outputs|audio|merged|tmp|fb-concepts|export-slides)(?:[\\/].*)?)$/i;
 
 function relocatePath(str) {
   const m = str.match(DATA_SUBDIR_RE);
@@ -121,6 +124,12 @@ function load() {
   const settings = deepMerge(structuredClone(DEFAULT_SETTINGS), data.settings || {});
   for (const k of REMOVED_SETTINGS) delete settings[k];
   if (settings.engine !== 'mock') settings.engine = 'flow';
+  // Nâng cấp 1 lần cho db.json cũ: đổi chế độ mặc định video từ 'delogo' (làm mờ) sang 'unblend' (khử ngược Alpha sắc nét)
+  if ((data.settings?.watermarkEngineVersion || 0) < 2) {
+    if (settings.watermarkMode === 'delogo') settings.watermarkMode = 'unblend';
+    settings.watermarkEngineVersion = 2;
+    relocatedOnLoad = true;
+  }
   return { ...structuredClone(EMPTY), ...data, settings };
 }
 

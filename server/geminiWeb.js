@@ -288,13 +288,36 @@ function thinkingAliases(level) {
 async function pickThinkingControl(page, level) {
   const aliases = thinkingAliases(level);
   if (!aliases.length) return false;
-  const sel = '.cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="menuitemradio"], .cdk-overlay-container [role="option"], .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="tab"], .cdk-overlay-container button, [role="listbox"] [role="option"], [role="menu"] [role="menuitem"]';
+  const sel = [
+    '[role="menuitemradio"]',
+    '[role="menuitem"]',
+    '[role="option"]',
+    '[role="radio"]',
+    '[role="tab"]',
+    '.cdk-overlay-container button',
+    '[data-base-ui-portal] button',
+  ].join(', ');
   const items = page.locator(sel);
   const count = await items.count().catch(() => 0);
+  // Nếu có mục mở menu con "Cấp độ tư duy / Thinking level" -> rê chuột / bấm mở menu con trước
   for (let i = 0; i < count; i++) {
     const it = items.nth(i);
     if (!(await it.isVisible().catch(() => false))) continue;
     const txt = (await it.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
+    if (/cấp độ tư duy|thinking level/i.test(txt)) {
+      if (aliases.some((a) => txt.includes(a))) return true; // đã đang ở đúng cấp độ cần chọn
+      await it.hover({ timeout: 2500 }).catch(() => {});
+      await it.click({ timeout: 2500 }).catch(() => {});
+      await sleep(350);
+      break;
+    }
+  }
+  const subCount = await items.count().catch(() => 0);
+  for (let i = 0; i < subCount; i++) {
+    const it = items.nth(i);
+    if (!(await it.isVisible().catch(() => false))) continue;
+    const txt = (await it.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
+    if (/cấp độ tư duy|thinking level/i.test(txt)) continue;
     if (txt && aliases.some((a) => txt.includes(a))) {
       await it.click({ timeout: 3000 });
       await sleep(300);
@@ -340,7 +363,13 @@ async function selectModelAndThinking(page, modelName, thinkingLevel, onProgress
     await btn.click({ timeout: 5000 });
     await sleep(500);
 
-    const menuSel = '.cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="menuitemradio"], .cdk-overlay-container [role="option"], [role="menu"] [role="menuitem"], [role="listbox"] [role="option"], .cdk-overlay-container button';
+    const menuSel = [
+      '[role="menuitemradio"]',
+      '[role="menuitem"]',
+      '[role="option"]',
+      '.cdk-overlay-container button',
+      '[data-base-ui-portal] button',
+    ].join(', ');
     const items = page.locator(menuSel);
     const count = await items.count().catch(() => 0);
     const visibleItems = [];
@@ -354,6 +383,9 @@ async function selectModelAndThinking(page, modelName, thinkingLevel, onProgress
     if (want && visibleItems.length > 0 && !alreadyMatches) {
       const wantLow = want.toLowerCase();
       let target = visibleItems.find((x) => x.text.toLowerCase().includes(wantLow));
+      if (!target && /^heli(um)?$/i.test(want)) {
+        target = visibleItems.find((x) => /\bheli(um)?\b/i.test(x.text));
+      }
       if (!target) {
         target = visibleItems.find((x) => /thinking|tư duy|\bpro\b/i.test(x.text));
       }
@@ -370,7 +402,7 @@ async function selectModelAndThinking(page, modelName, thinkingLevel, onProgress
       const levelPicked = await pickThinkingControl(page, wantLevel);
       if (!levelPicked && btn) {
         // Một số giao diện đóng menu sau khi chọn model, thử mở lại menu để chọn cấp độ tư duy nếu có
-        const stillClosed = !(await page.locator('.cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="option"]').first().isVisible().catch(() => false));
+        const stillClosed = !(await page.locator('.cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="option"], [data-base-ui-portal] [role="menuitem"], [data-base-ui-portal] [role="option"]').first().isVisible().catch(() => false));
         if (stillClosed) {
           await btn.click({ timeout: 3000 }).catch(() => {});
           await sleep(400);
@@ -421,7 +453,7 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
       attached = true;
     } else {
       await sleep(400);
-      const menuSel = '.cdk-overlay-container [role="menuitem"], .cdk-overlay-container button, [role="menu"] [role="menuitem"]';
+      const menuSel = '.cdk-overlay-container [role="menuitem"], .cdk-overlay-container button, [data-base-ui-portal] [role="menuitem"], [data-base-ui-portal] button, [role="menu"] [role="menuitem"]';
       const menuItems = page.locator(menuSel);
       const n = await menuItems.count().catch(() => 0);
       for (let i = 0; i < n; i++) {
@@ -440,6 +472,7 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
           break;
         }
       }
+      if (!attached) await page.keyboard.press('Escape').catch(() => {});
     }
   }
 
@@ -467,6 +500,10 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
     throw new Error(`Không tìm thấy nút đính kèm ${isImageUpload ? 'ảnh' : 'file MP3'} trên giao diện Gemini Web.`);
   }
 
+  // Gemini Web mới hiện hộp thoại đồng ý "Tạo nội dung từ hình ảnh và tệp" (upload-image-agree-button) ngay sau khi gắn ảnh
+  await sleep(400);
+  await dismissBlockingDialogs(page);
+
   const baseNames = paths.map((p) => path.parse(p).name);
   const startWait = Date.now();
   const deadline = startWait + 30_000;
@@ -477,7 +514,7 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
-      const composer = document.querySelector('input-area-v2, .input-area, input-container') || document.body;
+      const composer = document.querySelector('input-area-v2, .input-area, input-container, form:has([data-test-id="prompt-input"]), [data-test-id="chat-container"]') || document.body;
       const spinning = [...composer.querySelectorAll('[role="progressbar"], mat-progress-spinner, mat-spinner')].some(isVis);
       if (!isImg) {
         const hasChips = names.every((b) => document.body?.innerText?.includes(b));
@@ -485,6 +522,7 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
       }
       const previewNodes = new Set();
       const previewSel = [
+        '[data-test-id="attachment-tile"]',
         'uploader-file-preview',
         '[data-test-id*="attachment" i]',
         '[data-test-id*="preview" i]',
@@ -499,7 +537,7 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
       ].join(', ');
       for (const el of composer.querySelectorAll(previewSel)) {
         if (!isVis(el)) continue;
-        const container = el.closest('uploader-file-preview, .attachment-preview, [data-test-id*="preview" i]') || el;
+        const container = el.closest('[data-test-id="attachment-tile"], uploader-file-preview, .attachment-preview, [data-test-id*="preview" i]') || el;
         previewNodes.add(container);
       }
       const previewCount = previewNodes.size;
@@ -510,17 +548,32 @@ async function uploadFilesToGemini(page, filePaths, onProgress) {
     if (status.ready && (!isImageUpload || status.previewCount >= paths.length || elapsed >= 3500)) break;
     await sleep(500);
   }
-  await sleep(700);
+  await dismissBlockingDialogs(page);
+  await sleep(500);
 }
 
 async function uploadAudioToGemini(page, filePath, onProgress) {
   return uploadFilesToGemini(page, [filePath], onProgress);
 }
 
-/** Đóng các hộp thoại nổi (Consent / Giới thiệu / Mat-Dialog) của Gemini Web nếu đang che ô nhập prompt. */
+/** Đóng các hộp thoại nổi (Consent / Upload disclaimer / Giới thiệu / Mat-Dialog / Base-UI Portal) của Gemini Web nếu đang che ô nhập prompt. */
 async function dismissBlockingDialogs(page) {
-  const dlgSel = '.cdk-overlay-container mat-dialog-container, .cdk-overlay-container .mat-mdc-dialog-container, .cdk-overlay-container [role="dialog"]';
-  for (let round = 0; round < 3; round++) {
+  const agreeSel = '[data-test-id="upload-image-agree-button"], [data-test-id="zero-state-takeover-greeting-cta-button"]';
+  const dlgSel = [
+    '[data-test-id="upload-image-disclaimer-dialog-root"]',
+    '[data-base-ui-portal] [role="dialog"]',
+    '.cdk-overlay-container mat-dialog-container',
+    '.cdk-overlay-container .mat-mdc-dialog-container',
+    '.cdk-overlay-container [role="dialog"]',
+  ].join(', ');
+
+  for (let round = 0; round < 4; round++) {
+    const agreeBtn = page.locator(agreeSel).first();
+    if (await agreeBtn.isVisible().catch(() => false)) {
+      await agreeBtn.click({ timeout: 3000 }).catch(() => {});
+      await sleep(400);
+      continue;
+    }
     const dlg = page.locator(dlgSel).first();
     if (!(await dlg.isVisible().catch(() => false))) break;
     const btns = dlg.locator('mat-dialog-actions button, .mat-mdc-dialog-actions button, button');
@@ -530,7 +583,7 @@ async function dismissBlockingDialogs(page) {
       const b = btns.nth(i);
       if (!(await b.isVisible().catch(() => false)) || !(await b.isEnabled().catch(() => false))) continue;
       const txt = (await b.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-      if (/đồng ý|đã hiểu|tiếp tục|bắt đầu|xong|đóng|ok|got it|agree|continue|dismiss|accept|close/i.test(txt)) {
+      if (/tôi đồng ý|đồng ý|tôi hiểu|đã hiểu|tiếp tục|bắt đầu|xong|chấp nhận|đóng|ok|got it|agree|continue|dismiss|accept|close/i.test(txt)) {
         await b.click({ timeout: 2500 }).catch(() => {});
         clicked = true;
         break;
@@ -550,7 +603,7 @@ async function dismissBlockingDialogs(page) {
   }
 }
 
-async function fillPromptAndSubmit(page, editor, prompt, onProgress, progressMsg = 'Đang gửi prompt phân tích…') {
+async function fillPromptAndSubmit(page, editor, prompt, onProgress, progressMsg = 'Đang gửi prompt phân tích…', { autoSubmit = true } = {}) {
   onProgress?.(progressMsg);
   await dismissBlockingDialogs(page);
   await editor.click({ timeout: 4000 }).catch(async () => {
@@ -559,16 +612,37 @@ async function fillPromptAndSubmit(page, editor, prompt, onProgress, progressMsg
   });
   await sleep(150);
 
-  // Thử fill trước (nhanh, nguyên khối); nếu Angular editor không nhận thì fallback keyboard.insertText
-  await editor.fill(prompt).catch(() => {});
+  // Thử fill trước (nhanh, nguyên khối); nếu Angular/React editor không nhận thì fallback keyboard.insertText
+  const trimmedPrompt = String(prompt || '').trim();
+  const splitIdx = trimmedPrompt.lastIndexOf('\n');
+  const mainBody = splitIdx > 20 && trimmedPrompt.length - splitIdx <= 120 ? trimmedPrompt.slice(0, splitIdx) : trimmedPrompt;
+  const tailLine = mainBody !== trimmedPrompt ? trimmedPrompt.slice(splitIdx + 1).trim() : '';
+
+  await editor.fill(mainBody).catch(() => {});
   const curLen = await editor.evaluate((el) => (el.value ?? el.textContent ?? '').trim().length).catch(() => 0);
-  if (curLen < Math.min(20, prompt.length)) {
+  if (curLen < Math.min(20, mainBody.length)) {
     await editor.click({ timeout: 3000 }).catch(() => {});
-    await page.keyboard.insertText(prompt);
+    await page.keyboard.insertText(mainBody);
   }
-  await sleep(300);
+  await sleep(350);
+  if (tailLine) {
+    // Gõ tự nhiên dòng kết tiếng Việt ("Phân tích ngay giúp tôi...") để trình duyệt kích hoạt đầy đủ sự kiện người dùng
+    await page.keyboard.press('Shift+Enter').catch(() => {});
+    await page.keyboard.type(tailLine, { delay: 18 }).catch(async () => {
+      await page.keyboard.insertText('\n' + tailLine);
+    });
+    await sleep(350);
+  } else {
+    await sleep(250);
+  }
+
+  if (!autoSubmit) {
+    // Chế độ bán tự động: dừng lại sau khi đã gắn đủ ảnh & điền xong prompt để người dùng tự bấm nút Gửi (↑)
+    return;
+  }
 
   const sendSels = [
+    '[data-test-id="send-button"]',
     'input-area-v2 button[aria-label="Send message" i], input-area-v2 button[aria-label="Gửi tin nhắn" i], input-area-v2 button[aria-label="Send" i], input-area-v2 button[aria-label="Gửi" i], input-area-v2 button.send-button, .input-area button[aria-label="Send message" i], .input-area button[aria-label="Gửi tin nhắn" i], .input-area button[aria-label="Send" i], .input-area button[aria-label="Gửi" i], .input-area button.send-button',
     'input-area-v2 button:not(.back-to-bottom-fab):has(mat-icon[fonticon="arrow_upward"]), input-area-v2 button:has(mat-icon[fonticon="send"]), .input-area button:not(.back-to-bottom-fab):has(mat-icon[fonticon="arrow_upward"]), .input-area button:has(mat-icon[fonticon="send"]), input-container button.send-button',
     'button[aria-label="Send message" i], button[aria-label="Gửi tin nhắn" i], button[aria-label="Send" i], button[aria-label="Gửi" i], button.send-button',
@@ -576,15 +650,22 @@ async function fillPromptAndSubmit(page, editor, prompt, onProgress, progressMsg
   const sendBtn = await findVisible(page, sendSels, 3000, { excludeSidebar: true });
   const ariaDisabled = sendBtn ? await sendBtn.getAttribute?.('aria-disabled').catch(() => null) : null;
   if (sendBtn && ariaDisabled !== 'true' && (await sendBtn.isEnabled().catch(() => false))) {
-    await sendBtn.click({ timeout: 4000 });
+    try {
+      await sendBtn.click({ timeout: 4000 });
+    } catch {
+      await dismissBlockingDialogs(page);
+      await sendBtn.click({ timeout: 4000 });
+    }
   } else {
     await editor.click({ timeout: 2000 }).catch(() => {});
     await page.keyboard.press('Enter');
   }
 }
 
-const RESPONSE_SEL = 'model-response, [data-response-id], message-content, .model-response-text';
+const MODEL_RESPONSE_SEL = 'model-response, [data-test-id="model-response"]';
+const RESPONSE_SEL = 'model-response, [data-test-id="model-response"], [data-response-id], message-content, .model-response-text';
 const STOP_SEL = [
+  '[data-test-id="stop-button"]',
   'input-area-v2 button[aria-label*="Stop" i]',
   'input-area-v2 button[aria-label*="Dừng" i]',
   'input-area-v2 button[aria-label*="Ngừng" i]',
@@ -611,7 +692,7 @@ const STOP_SEL = [
 /** Tách các nhãn tiêu đề mặc định của UI Gemini để kiểm tra phản hồi đã có nội dung thật hay chưa. */
 export function stripResponseBoilerplate(text) {
   return String(text || '')
-    .replace(/^(Gemini đã nói|Gemini said|Hiển thị quá trình tư duy|Show thinking|Đang suy nghĩ|Thinking\.{0,3}|JSON)\s*$/gim, '')
+    .replace(/^(Gemini đã nói|Gemini said|Hiển thị quá trình tư duy|Show thinking|Đang suy nghĩ|Đang tư duy|Thinking\.{0,3}|JSON)\s*$/gim, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -701,25 +782,42 @@ async function waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, {
 
   while (Date.now() < deadline) {
     await sleep(1200);
-    const snap = await page.evaluate(({ respSel, stopSel, sidebarSel, prev }) => {
+    const snap = await page.evaluate(({ mrSel, respSel, stopSel, sidebarSel, prev }) => {
       const isVis = (el) => {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
       const stopBtn = [...document.querySelectorAll(stopSel)].find((b) => !b.closest?.(sidebarSel) && isVis(b));
-      const topResps = [...document.querySelectorAll('model-response')];
+      const topResps = [...document.querySelectorAll(mrSel)];
       const list = topResps.length ? topResps : [...document.querySelectorAll(respSel)];
       if (list.length <= prev && !stopBtn) {
-        return { hasNew: false, generating: false, hasActions: false, text: '', codes: [] };
+        return { hasNew: false, generating: false, hasActions: false, needsCodeTab: false, text: '', codes: [] };
       }
       const last = list.at(-1);
       if (!last) {
-        return { hasNew: false, generating: !!stopBtn, hasActions: false, text: '', codes: [] };
+        return { hasNew: false, generating: !!stopBtn, hasActions: false, needsCodeTab: false, text: '', codes: [] };
       }
 
       const spinner = [...last.querySelectorAll('[role="progressbar"], mat-progress-spinner, mat-spinner')].some(isVis);
-      const actionSel = 'message-actions button, button[aria-label="Sao chép"], button[aria-label="Copy"], button[aria-label="Câu trả lời tốt"], button[aria-label="Good response"], button[aria-label="Khôi phục"], button[aria-label="Redo"]';
+      const actionSel = [
+        'message-actions button',
+        'button[aria-label="Sao chép"]',
+        'button[aria-label="Sao chép câu trả lời"]',
+        'button[aria-label="Copy"]',
+        'button[aria-label="Copy response"]',
+        'button[aria-label="Câu trả lời tốt"]',
+        'button[aria-label="Good response"]',
+        'button[aria-label="Khôi phục"]',
+        'button[aria-label="Redo"]',
+      ].join(', ');
       const hasActions = [...last.querySelectorAll(actionSel)].some(isVis);
+
+      // Giao diện Gemini Web mới hiển thị khối JSON mặc định ở tab "Tree" (không có text JSON trong <pre><code>) -> cần bấm sang tab "Mã"/"Code"
+      const tabs = [...last.querySelectorAll('button[role="tab"], [role="tab"]')].filter(isVis);
+      const needsCodeTab = tabs.some((t) => {
+        const label = (t.innerText || t.textContent || '').trim().toLowerCase();
+        return (label === 'mã' || label === 'code' || label === 'raw') && t.getAttribute('aria-selected') === 'false';
+      });
 
       const seenCodes = new Set();
       const rawNodes = [...last.querySelectorAll('code-block pre code, pre code, pre')];
@@ -739,13 +837,26 @@ async function waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, {
         hasNew: list.length > prev,
         generating: !!stopBtn || spinner,
         hasActions,
+        needsCodeTab,
         text,
         codes,
       };
-    }, { respSel: RESPONSE_SEL, stopSel: STOP_SEL, sidebarSel: SIDEBAR_ANCESTOR_SEL, prev: beforeCount })
-      .catch(() => ({ hasNew: false, generating: false, hasActions: false, text: '', codes: [] }));
+    }, { mrSel: MODEL_RESPONSE_SEL, respSel: RESPONSE_SEL, stopSel: STOP_SEL, sidebarSel: SIDEBAR_ANCESTOR_SEL, prev: beforeCount })
+      .catch(() => ({ hasNew: false, generating: false, hasActions: false, needsCodeTab: false, text: '', codes: [] }));
 
     if (!snap.hasNew && !snap.generating) continue;
+
+    // Nếu phản hồi đã xong (hoặc có khối JSON đang ở chế độ Tree) -> chuyển sang tab "Mã" / "Code" để đọc JSON sạch
+    if (!snap.generating && snap.needsCodeTab) {
+      const lastResp = page.locator(MODEL_RESPONSE_SEL).last();
+      const codeTab = lastResp.locator('button[role="tab"], [role="tab"]').filter({ hasText: /^(Mã|Code|Raw)$/i }).first();
+      if (await codeTab.isVisible().catch(() => false)) {
+        await codeTab.click({ timeout: 2500 }).catch(() => {});
+        await sleep(350);
+        stableRounds = 0;
+        continue;
+      }
+    }
     const candidate = snap.codes.at(-1) || snap.text;
     const hasBody = snap.codes.length > 0 || stripResponseBoilerplate(snap.text).length >= 20;
 
@@ -799,6 +910,7 @@ async function executeGeminiWebPrompt(opts) {
     context = null,
     showOnError = true,
     expectJson = false,
+    manualSubmit = false,
   } = opts || {};
 
   if (!String(prompt || '').trim()) throw new Error('Thiếu prompt gửi Gemini Web');
@@ -810,14 +922,21 @@ async function executeGeminiWebPrompt(opts) {
   const hasImages = allFiles.some((p) => IMAGE_FILE_RE.test(p));
 
   const isMock = !!context;
+  const waitHumanSend = !!manualSubmit && !isMock;
   const targetUrl = String(url || '').trim() || DEFAULT_GEMINI_WEB_URL;
-  const ctx = context || (await connectGeminiBrowser({ visible: false, url: targetUrl })).ctx;
+  const ctx = context || (await connectGeminiBrowser({ visible: waitHumanSend, url: targetUrl })).ctx;
   const page = isMock
     ? (ctx.pages()[0] || (await ctx.newPage()))
     : await geminiPage(ctx);
 
   try {
-    onProgress?.('Đang mở cuộc trò chuyện mới trên Gemini Web (chạy ngầm)…');
+    onProgress?.(waitHumanSend
+      ? 'Đang mở cửa sổ Chrome Gemini để điền sẵn ảnh & prompt…'
+      : 'Đang mở cuộc trò chuyện mới trên Gemini Web (chạy ngầm)…');
+    if (waitHumanSend) {
+      await setWindowState(ctx, page, 'normal');
+      await page.bringToFront?.().catch(() => {});
+    }
     await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
 
@@ -828,18 +947,26 @@ async function executeGeminiWebPrompt(opts) {
     if (allFiles.length) await uploadFilesToGemini(page, allFiles, onProgress);
     await dismissBlockingDialogs(page);
 
-    const mrCount = await page.locator('model-response').count().catch(() => 0);
+    const mrCount = await page.locator(MODEL_RESPONSE_SEL).count().catch(() => 0);
     const beforeCount = mrCount > 0 ? mrCount : await page.locator(RESPONSE_SEL).count().catch(() => 0);
-    const submitMsg = hasImages
-      ? `Đang gửi ${allFiles.length} ảnh & prompt đạo diễn nhiếp ảnh cho ${modelName}…`
-      : 'Đang gửi prompt yêu cầu phân tích từng giây…';
-    const waitLabel = hasImages
-      ? `Gemini Web (${selectedModel || modelName}) đang phân tích chuyên sâu 4 lớp góc máy · ánh sáng · tư thế · bối cảnh…`
-      : 'Gemini Web đang nghe file MP3 và suy luận từng giây…';
-    await fillPromptAndSubmit(page, editor, prompt, onProgress, submitMsg);
+    const submitMsg = waitHumanSend
+      ? `Đang điền sẵn ${allFiles.length} ảnh & prompt vào Gemini (${selectedModel || modelName}) — chờ bạn bấm Gửi (↑)…`
+      : hasImages
+        ? `Đang gửi ${allFiles.length} ảnh & prompt đạo diễn nhiếp ảnh cho ${modelName}…`
+        : 'Đang gửi prompt yêu cầu phân tích từng giây…';
+    const waitLabel = waitHumanSend
+      ? `Đã điền sẵn ${allFiles.length} ảnh & prompt vào Chrome Gemini — hãy bấm nút Gửi (↑), hệ thống đang tự chờ đọc kết quả JSON…`
+      : hasImages
+        ? `Gemini Web (${selectedModel || modelName}) đang phân tích chuyên sâu 6 lớp góc máy · ánh sáng · tư thế · bối cảnh…`
+        : 'Gemini Web đang nghe file MP3 và suy luận từng giây…';
+    await fillPromptAndSubmit(page, editor, prompt, onProgress, submitMsg, { autoSubmit: !waitHumanSend });
+    if (waitHumanSend) {
+      await setWindowState(ctx, page, 'normal');
+      await page.bringToFront?.().catch(() => {});
+    }
 
     const { rawText, codeBlocks } = await waitForGeminiResponse(page, beforeCount, timeoutMs, onProgress, { expectJson, waitLabel });
-    if (!isMock && ownMode === 'visible') await setWindowState(ctx, page, 'minimized');
+    if (!isMock && !waitHumanSend && ownMode === 'visible') await setWindowState(ctx, page, 'minimized');
     return { rawText, codeBlocks, selectedModel };
   } catch (err) {
     if (showOnError) {

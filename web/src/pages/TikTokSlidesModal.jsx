@@ -21,7 +21,7 @@ function toLocalISO(d) {
 
 export default function TikTokSlidesModal({ run: r, packs = [], state, refresh, onClose, onOpenProducts = null }) {
   const { busy, error, run, setError } = useAction();
-  const gender = (r?.workflow === 'anh-model-nam' || r?.workflow === 'fb-concept-nam') ? 'male' : 'female';
+  const gender = (r?.workflow === 'anh-model-nam' || r?.workflow === 'fb-concept-nam' || r?.workflow === 'anh-ngoai-nam') ? 'male' : 'female';
   const assets = state?.assets || [];
   const [commonHashtags, setCommonHashtags] = useState(() => {
     try { return localStorage.getItem(HASHTAG_STORAGE_KEY) || DEFAULT_TIKTOK_HASHTAGS; } catch { return DEFAULT_TIKTOK_HASHTAGS; }

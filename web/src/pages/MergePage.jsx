@@ -16,7 +16,7 @@ export default function MergePage({ state, refresh, go, handoff }) {
   const [audioEditorOpen, setAudioEditorOpen] = useState(false);
   const [editorAudioId, setEditorAudioId] = useState(null);
   const [watermarkMode, setWatermarkMode] = useState(
-    state.settings.watermarkMode || (state.settings.removeWatermark === false ? 'off' : 'delogo')
+    state.settings.watermarkMode || (state.settings.removeWatermark === false ? 'off' : 'unblend')
   );
   const { busy, error, run } = useAction();
 
@@ -258,14 +258,17 @@ export default function MergePage({ state, refresh, go, handoff }) {
             <input
               type="radio"
               name="watermarkOption"
-              checked={watermarkMode === 'delogo'}
-              onChange={() => setWatermarkMode('delogo')}
+              checked={watermarkMode === 'unblend'}
+              onChange={() => setWatermarkMode('unblend')}
               style={{ marginTop: 3 }}
             />
             <span>
-              <b>Nội suy delogo (Xoá mờ logo Gemini)</b>
+              <span className="row" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <b>✨ Khử ngược Alpha (Xoá sạch không làm mờ)</b>
+                <span className="badge green" style={{ fontSize: 11 }}>Khuyên dùng</span>
+              </span>
               <br />
-              <small className="muted">Thuật toán nội suy các pixel xung quanh để làm mờ xoá logo. Phù hợp khi góc dưới ít chuyển động.</small>
+              <small className="muted">Khôi phục trực tiếp pixel thật bên dưới ngôi sao Gemini mà không phết nhòe, giữ nét khi váy áo/chân lướt qua góc dưới phải.</small>
             </span>
           </label>
 
@@ -280,7 +283,6 @@ export default function MergePage({ state, refresh, go, handoff }) {
             <span>
               <span className="row" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <b>Đè Logo thương hiệu riêng</b>
-                <span className="badge blue" style={{ fontSize: 11 }}>Khuyên dùng cho video nhảy</span>
                 {state.settings.watermarkType === 'image' && state.settings.watermarkImageId ? (
                   <span className="badge" style={{ fontSize: 11, background: '#222', color: '#fff' }}>[Ảnh logo]</span>
                 ) : (
@@ -291,8 +293,23 @@ export default function MergePage({ state, refresh, go, handoff }) {
               </span>
               <br />
               <small className="muted">
-                Đè logo/handle riêng đã cấu hình trong Cài đặt lên góc phải, che kín logo Gemini mà không bao giờ bị nhoè hình khi nhảy hoặc cử động.
+                Đè logo/handle riêng đã cấu hình trong Cài đặt lên góc phải để che kín ngôi sao Gemini và tăng nhận diện kênh.
               </small>
+            </span>
+          </label>
+
+          <label className="check" style={{ alignItems: 'flex-start' }}>
+            <input
+              type="radio"
+              name="watermarkOption"
+              checked={watermarkMode === 'delogo'}
+              onChange={() => setWatermarkMode('delogo')}
+              style={{ marginTop: 3 }}
+            />
+            <span>
+              <b>Nội suy delogo (Cổ điển)</b>
+              <br />
+              <small className="muted">Làm mờ các pixel xung quanh để che logo.</small>
             </span>
           </label>
 
@@ -338,8 +355,10 @@ export default function MergePage({ state, refresh, go, handoff }) {
                 <small className="grow ellipsis" title={m.name}>{m.name}</small>
                 {m.watermarkMode === 'brand' ? (
                   <span className="badge blue" title="Đã đè logo riêng che logo Gemini">✓ Logo riêng</span>
+                ) : m.watermarkMode === 'unblend' ? (
+                  <span className="badge green" title="Đã khử ngược Alpha xoá sạch logo Gemini không làm mờ">✨ Xoá sạch logo</span>
                 ) : m.watermarkRemoved !== false ? (
-                  <span className="badge green" title="Đã nội suy xoá logo Gemini góc dưới phải">✓ Xoá logo</span>
+                  <span className="badge green" title="Đã xoá logo Gemini góc dưới phải">✓ Xoá logo</span>
                 ) : null}
                 {m.downloadedAt && (
                   <span className="badge purple" title={`Đã tải xuống lúc ${new Date(m.downloadedAt).toLocaleString('vi-VN')}${m.downloadCount > 1 ? ` (${m.downloadCount} lần)` : ''}`}>⬇ Đã tải</span>

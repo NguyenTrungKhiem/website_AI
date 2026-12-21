@@ -20,6 +20,7 @@ import ExcelJS from 'exceljs';
 import { MODEL_OUTFIT_SLOTS, SLOT_ORDER } from './workflows/anh-model-schema.js';
 import { db, save, DIRS, mediaUrl } from './db.js';
 import { imageThumb, probe, overlayBadges } from './ffmpeg.js';
+import { cleanGeminiWatermarkImage } from './geminiWatermark.js';
 import { plainDescription } from './productScraper.js';
 import { normalizeCode, isValidCode, prefixFor, nextCode, nextCodeForPrefix, normalizePrefix, codeOfAsset, assignCode } from './productCodes.js';
 import { WORKFLOWS } from './workflows/index.js';
@@ -123,7 +124,7 @@ export function defaultBrandLogoPrefs() {
  * Mặc định Nữ dùng font chữ ký Laurel + vòng lá nguyệt quế; Nam dùng Space Grotesk + khung tối giản.
  */
 export function badgePrefsOf(run) {
-  const isMale = run?.workflow === 'anh-model-nam' || run?.workflow === 'fb-concept-nam';
+  const isMale = run?.workflow === 'anh-model-nam' || run?.workflow === 'fb-concept-nam' || run?.workflow === 'anh-ngoai-nam';
   const dfltStyle = isMale ? 'modern_male' : 'laurel_script';
   const dfltFrame = isMale ? 'boutique_pill' : 'laurel_wreath';
   const style = VALID_BADGE_STYLES.includes(run?.badgePrefs?.style) ? run.badgePrefs.style : dfltStyle;
@@ -134,6 +135,7 @@ export function badgePrefsOf(run) {
     ? normalizeBrandLogo(run.badgePrefs.brandLogo, dfltLogo)
     : { ...dfltLogo, enabled: false };
   return {
+    showCode: run?.badgePrefs?.showCode !== false,
     style,
     frame,
     tone,
@@ -455,9 +457,9 @@ export function productItemsOf(run) {
 export function buildProductRows(run, { override = null } = {}) {
   const pi = productInputsOf(run.workflow);
   if (!pi) return [];
-  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam')
+  const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam' || run.workflow === 'anh-ngoai-nam')
     ? 'male'
-    : (run.workflow === 'anh-model' || run.workflow === 'fb-concept-nu')
+    : (run.workflow === 'anh-model' || run.workflow === 'fb-concept-nu' || run.workflow === 'anh-ngoai-nu')
       ? 'female'
       : null;
   const wfName = WORKFLOWS[run.workflow]?.name || run.workflow;
@@ -575,7 +577,9 @@ export async function frameSizeOf(run) {
  */
 export function codedImagesOf(run) {
   if (!productInputsOf(run.workflow)) return [];
-  const brandLogo = resolveBrandLogoOverlay(badgePrefsOf(run).brandLogo);
+  const prefs = badgePrefsOf(run);
+  const showCode = prefs.showCode !== false;
+  const brandLogo = resolveBrandLogoOverlay(prefs.brandLogo);
   const groups = new Map();
   for (const item of productItemsOf(run)) {
     const g = groups.get(item.outfitKey) || [];
@@ -590,6 +594,7 @@ export function codedImagesOf(run) {
     const itemKeys = [];
     for (const item of groupItems) {
       itemKeys.push(item.key);
+      if (!showCode) continue;
       const p = run.products?.[item.key];
       const b = p?.badge;
       const dflt = item.defaultBadge || DEFAULT_BADGE;
@@ -693,18 +698,30 @@ export async function ensureCodedImages(run) {
           opacity: c.brandLogo.opacity,
         });
       }
-      if (c.brandLogo.coverGemini && width > 0 && height > 0) {
-        const bw = Math.max(36, Math.round(width * 0.105));
-        const bh = Math.max(36, Math.round(width * 0.105));
-        delogoBox = {
-          x: Math.round(c.brandLogo.x * width - bw / 2),
-          y: Math.round(c.brandLogo.y * height - bh / 2),
-          w: bw,
-          h: bh,
-        };
+    }
+    // Tiền xử lý khử sạch ngôi sao Gemini không làm mờ bằng Reverse-Alpha trước khi in mã / logo shop
+    let srcForOverlay = c.src;
+    let cleanTmp = null;
+    if (db.settings.autoCleanGeminiWatermark !== false || c.brandLogo?.coverGemini) {
+      try {
+        const ext = path.extname(c.src) || '.png';
+        cleanTmp = path.join(DIRS.tmp, `coded-clean-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`);
+        const cleanRes = await cleanGeminiWatermarkImage(c.src, cleanTmp, { copyIfClean: false });
+        if (cleanRes.applied && fs.existsSync(cleanTmp)) {
+          srcForOverlay = cleanTmp;
+        } else {
+          cleanTmp = null;
+        }
+      } catch (e) {
+        console.error('Tiền xử lý xoá sao Gemini trên ảnh mã lỗi:', e.message);
+        cleanTmp = null;
       }
     }
-    await overlayBadges({ src: c.src, badges: overlays, dest: c.dest, width, height, delogoBox });
+    try {
+      await overlayBadges({ src: srcForOverlay, badges: overlays, dest: c.dest, width, height, delogoBox });
+    } finally {
+      if (cleanTmp) rm(cleanTmp);
+    }
     const record = { path: c.dest, sig: c.sig, codes: c.codes, hasLogo: !!c.brandLogo, at: Date.now() };
     run.codedOutputs[c.outfitKey] = record;
     for (const k of c.itemKeys) {
@@ -817,11 +834,12 @@ export function saveRunProducts(run, products, { badgePrefs = null, saveBrandLog
   // Bước 2: ghi
   if (badgePrefs && typeof badgePrefs === 'object') {
     const cur = badgePrefsOf(run);
+    const showCode = typeof badgePrefs.showCode === 'boolean' ? badgePrefs.showCode : cur.showCode;
     const style = VALID_BADGE_STYLES.includes(badgePrefs.style) ? badgePrefs.style : cur.style;
     const frame = VALID_BADGE_FRAMES.includes(badgePrefs.frame) ? badgePrefs.frame : cur.frame;
     const tone = VALID_BADGE_TONES.includes(badgePrefs.tone) ? badgePrefs.tone : cur.tone;
     const softCase = typeof badgePrefs.softCase === 'boolean' ? badgePrefs.softCase : cur.softCase;
-    const nextPrefs = { style, frame, tone, softCase, showSlotPrefix: badgePrefs.showSlotPrefix !== false };
+    const nextPrefs = { showCode, style, frame, tone, softCase, showSlotPrefix: badgePrefs.showSlotPrefix !== false };
     if (preparedBrandLogo) {
       if (brandLogoPng) {
         fs.writeFileSync(brandLogoPng.file, brandLogoPng.buf);
