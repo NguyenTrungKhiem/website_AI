@@ -14,6 +14,7 @@ import {
   pump,
   settledHooks,
   applyFlowVideoToJob,
+  applyChatgptImageToJob,
   getJobManualInfo,
   prepareManualInputsDir,
   openFolderInExplorer,
@@ -59,10 +60,11 @@ import {
   removeShopeeHistoryItem,
 } from './shopeeShopCrawler.js';
 import { closeGeminiBrowser, geminiWebStatus, showGeminiWindow, DEFAULT_GEMINI_WEB_URL } from './geminiWeb.js';
+import { chatgptWebStatus, showChatgptWindow, closeChatgptBrowser, DEFAULT_CHATGPT_WEB_URL } from './chatgptWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
 import { fbBrowserStatus, showFbBrowser, closeFbBrowser } from './facebookPostScraper.js';
-import { listFbConcepts, importFbConcepts, updateFbConcept, reanalyzeFbConcept, deleteFbConcept } from './facebookConcepts.js';
+import { listFbConcepts, importFbConcepts, updateFbConcept, reanalyzeFbConcept, deleteFbConcept, prepareManualConceptAnalysis, applyManualConceptAnalysis } from './facebookConcepts.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -241,6 +243,17 @@ app.get('/api/gemini-web/status', (req, res) => {
 });
 app.post('/api/gemini-web/open', wrap(async (req, res) => {
   res.json({ ok: true, ...(await showGeminiWindow(req.body?.url || db.settings.geminiWebUrl || DEFAULT_GEMINI_WEB_URL)) });
+}));
+// ChatGPT Web (Playwright trên profile riêng data/chatgpt-chrome, port 9337, KHÔNG dùng --headless=new)
+app.get('/api/chatgpt-web/status', (req, res) => {
+  res.json(chatgptWebStatus());
+});
+app.post('/api/chatgpt-web/open', wrap(async (req, res) => {
+  res.json({ ok: true, ...(await showChatgptWindow(req.body?.url || db.settings.chatgptWebUrl || DEFAULT_CHATGPT_WEB_URL)) });
+}));
+app.post('/api/chatgpt-web/close', wrap(async (req, res) => {
+  await closeChatgptBrowser();
+  res.json({ ok: true, ...chatgptWebStatus() });
 }));
 app.post('/api/workflows/nhac-suno/analyze-audio', wrap(async (req, res) => {
   const {
@@ -638,13 +651,18 @@ app.post('/api/assets', upload.single('file'), wrap(async (req, res) => {
 app.post('/api/assets/:id/clean', wrap(async (req, res) => {
   const a = db.assets.find((x) => x.id === req.params.id);
   if (!a) throw new Error('Không tìm thấy ảnh');
+  const useChatgpt = req.body?.engine === 'chatgpt' || req.body?.engine === 'chatgpt-manual';
   const prompt = (req.body?.prompt || '').trim() || db.settings.productCleanPrompt || DEFAULT_PRODUCT_CLEAN_PROMPT;
   const job = createJob({
     type: 'image',
     imagePaths: [a.path],
     template: prompt,
-    videoLabel: `Ảnh sạch – ${a.name}`,
-    meta: { cleanOf: a.id, kind: a.kind },
+    videoLabel: `Ảnh sạch (${useChatgpt ? 'ChatGPT cá nhân' : 'Flow'}) – ${a.name}`,
+    meta: {
+      cleanOf: a.id,
+      kind: a.kind,
+      ...(useChatgpt ? { imageEngine: 'chatgpt-manual', chatgptModel: req.body?.chatgptModel || '6.3 Astra', chatgptEffort: req.body?.chatgptEffort || 'Medium' } : {}),
+    },
   });
   res.json(viewJob(job));
 }));
@@ -1168,6 +1186,12 @@ app.patch('/api/fb-concepts/:id', wrap(async (req, res) => {
 app.post('/api/fb-concepts/:id/reanalyze', wrap(async (req, res) => {
   res.json(await reanalyzeFbConcept(req.params.id, req.body || {}));
 }));
+app.post('/api/fb-concepts/:id/prepare-manual-analysis', wrap(async (req, res) => {
+  res.json(prepareManualConceptAnalysis(req.params.id, req.body || {}));
+}));
+app.post('/api/fb-concepts/:id/apply-manual-analysis', wrap(async (req, res) => {
+  res.json(applyManualConceptAnalysis(req.params.id, req.body || {}));
+}));
 app.delete('/api/fb-concepts/:id', wrap(async (req, res) => {
   res.json(deleteFbConcept(req.params.id));
 }));
@@ -1258,6 +1282,13 @@ app.post('/api/jobs/:id/import-flow', wrap(async (req, res) => {
   const job = db.jobs.find((j) => j.id === req.params.id);
   if (!job) throw new Error('Không tìm thấy job');
   const updated = await applyFlowVideoToJob(job);
+  res.json(viewJob(updated));
+}));
+// Tải ảnh mới nhất từ cửa sổ Chrome ChatGPT về và gán hoàn thành cho job
+app.post('/api/jobs/:id/from-chatgpt', wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) throw new Error('Không tìm thấy job');
+  const updated = await applyChatgptImageToJob(job);
   res.json(viewJob(updated));
 }));
 

@@ -26,6 +26,16 @@ const QUICK_CHIPS = {
     { tag: '/do-bo', label: 'Đồ bộ' },
     { tag: '/ao-khoac', label: 'Áo khoác' },
   ],
+  bikini: [
+    { tag: '/bikini', label: 'Bikini' },
+    { tag: '/do-boi', label: 'Đồ bơi' },
+    { tag: '/bikini-2-manh', label: 'Bikini 2 mảnh' },
+    { tag: '/bikini-1-manh', label: 'Đồ bơi liền thân' },
+    { tag: '/ao-khoac-bien', label: 'Áo khoác biển' },
+    { tag: '/maxi-bien', label: 'Đầm biển' },
+    { tag: '/kinh-ram', label: 'Kính râm' },
+    { tag: '/mu-coi', label: 'Mũ cói' },
+  ],
 };
 
 function applyTagToCommand(cur, tag) {
@@ -138,10 +148,14 @@ export default function ShopBatchPanel({
   };
 
   const batches = useMemo(
-    () => (state.shopBatches || []).filter((b) => (b.gender ? b.gender === gender : b.workflowId === wfId)),
+    () => (state.shopBatches || []).filter((b) => {
+      if (wfId === 'bikini-concept') return b.workflowId === 'bikini-concept';
+      if (b.workflowId === 'bikini-concept') return false;
+      return b.gender ? b.gender === gender : b.workflowId === wfId;
+    }),
     [state.shopBatches, wfId, gender],
   );
-  const chips = QUICK_CHIPS[gender] || QUICK_CHIPS.female;
+  const chips = QUICK_CHIPS[wfId === 'bikini-concept' ? 'bikini' : gender] || QUICK_CHIPS.female;
   const assetById = (id) => (id ? state.assets.find((a) => a.id === id) : null);
 
   const wizardBatch = wizard ? batches.find((b) => b.id === wizard.batchId) || null : null;

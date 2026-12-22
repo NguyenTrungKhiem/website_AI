@@ -30,11 +30,18 @@ const QUICK_MODES = {
     { key: 'top_bottom', label: '👕👖 Áo + Quần', keep: ['top', 'bottom', 'jacket'] },
     { key: 'set', label: '👔 Đồ bộ 1 ảnh', keep: ['set', 'jacket'] },
   ],
+  bikini: [
+    { key: 'all', label: 'Tất cả ô', keep: null },
+    { key: 'set', label: '👙 Set bikini 1 ảnh', keep: ['set', 'jacket', 'bag'] },
+    { key: 'top_bottom', label: '👚🩲 Áo + Quần rời', keep: ['top', 'bottom', 'jacket', 'bag'] },
+  ],
 };
 
 function detectQuickMode(gender, items = {}) {
   if (items.set) return 'set';
-  if (gender === 'female') {
+  if (gender === 'bikini') {
+    if (items.top || items.bottom) return 'top_bottom';
+  } else if (gender === 'female') {
     if (items.dress && items.top) return 'top_skirt';
     if (items.dress) return 'dress';
     if (items.bottom) return 'top_bottom';
@@ -86,7 +93,7 @@ function summarizeOutfit(gender, items, slots, assets) {
 }
 
 export default function ModelOutfitsEditor({ config, value, onChange, state, refresh, singleModeSlideCount = 0 }) {
-  const gender = config?.gender === 'male' ? 'male' : 'female';
+  const gender = config?.gender === 'male' ? 'male' : (config?.gender === 'bikini' ? 'bikini' : 'female');
   const slots = config?.slots || [];
   const outfits = Array.isArray(value) && value.length ? value : [emptyModelOutfit()];
 

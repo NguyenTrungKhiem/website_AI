@@ -95,14 +95,17 @@ export function extractPostKey(urlStr) {
  */
 export function parseFbCommandInput(raw, defaultGender = null) {
   const text = String(raw || '').trim();
-  let gender = defaultGender === 'male' || defaultGender === 'female' ? defaultGender : null;
+  let gender = (defaultGender === 'male' || defaultGender === 'female' || defaultGender === 'bikini') ? defaultGender : null;
 
   // Nhận diện token giới tính ngay sau /fb (hoặc ở đầu chuỗi)
   let rest = text.replace(/^\s*\/fb\b/i, '').trim();
   const tokens = rest.split(/\s+/).filter(Boolean);
   if (tokens.length > 0 && !/^https?:\/\//i.test(tokens[0]) && !/facebook\.com|fb\.com/i.test(tokens[0])) {
     const gNorm = tokens[0].normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    if (/^(nam|male|men|man)$/.test(gNorm)) {
+    if (/^(bikini|doboi|swimwear)$/.test(gNorm)) {
+      gender = 'bikini';
+      tokens.shift();
+    } else if (/^(nam|male|men|man)$/.test(gNorm)) {
       gender = 'male';
       tokens.shift();
     } else if (/^(nu|female|women|woman)$/.test(gNorm)) {

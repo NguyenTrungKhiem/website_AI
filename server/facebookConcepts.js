@@ -6,10 +6,13 @@ import path from 'node:path';
 import { db, save, DIRS, newId, mediaUrl } from './db.js';
 import { findExistingCleanedBackground } from './cleanedBackgrounds.js';
 import { parseFbCommandInput, scrapeFacebookPost } from './facebookPostScraper.js';
-import { analyzeFacebookConceptPhotos, normalizeBlueprint, SCENE_TAGS } from './facebookConceptAnalyzer.js';
+import { analyzeFacebookConceptPhotos, defaultBlueprintForPhoto, normalizeBlueprint, parseConceptAnalysisJson, SCENE_TAGS } from './facebookConceptAnalyzer.js';
+import { buildBikiniAnalysisPrompt, sanitizePolicySafeText } from './workflows/bikini-prompts.js';
+import { openFolderInExplorer } from './queue.js';
 
 export const normalizeFbGender = (g) => {
   const s = String(g || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  if (s === 'bikini' || s === 'do boi' || s === 'doboi' || s === 'swimwear') return 'bikini';
   if (s === 'male' || s === 'nam') return 'male';
   if (s === 'female' || s === 'nu') return 'female';
   return null;
@@ -80,7 +83,7 @@ export function viewFbConcept(c) {
 
   return {
     id: c.id,
-    gender: c.gender === 'male' ? 'male' : 'female',
+    gender: c.gender === 'bikini' ? 'bikini' : (c.gender === 'male' ? 'male' : 'female'),
     postKey: c.postKey,
     sourceUrl: c.sourceUrl,
     canonicalUrl: c.canonicalUrl || c.sourceUrl,
@@ -168,17 +171,30 @@ export async function upsertAnalyzedFbConcept({
     });
   }
 
-  const ai = analysis || (analyze
-    ? await analyzeFacebookConceptPhotos({
-        photos: normalizedPhotos,
-        authorName: scraped.authorName,
-        caption: scraped.caption,
-        ...(engine ? { engine } : {}),
-        ...(modelName ? { modelName } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-        manualSubmit,
-      })
-    : { titleVi: scraped.authorName || `Concept (${normalizedPhotos.length} ảnh)`, sceneTag: 'other', blueprints: new Map(), analyzedBy: 'none' });
+  const resolvedEngine = engine || (resolvedGender === 'bikini' ? 'chatgpt-manual' : 'gemini-web');
+  const resolvedModel = modelName || (resolvedEngine === 'chatgpt-web' || resolvedEngine === 'chatgpt-manual' ? '6.3 Astra' : 'Neon');
+  const resolvedThinking = thinkingLevel || (resolvedEngine === 'chatgpt-web' || resolvedEngine === 'chatgpt-manual' ? 'Medium' : 'Trung bình');
+  const ai = analysis || (
+    resolvedEngine === 'chatgpt-manual'
+      ? {
+          titleVi: scraped.authorName ? `${scraped.authorName} (${normalizedPhotos.length} ảnh)` : `Concept Bikini (${normalizedPhotos.length} ảnh)`,
+          sceneTag: 'outdoor',
+          blueprints: new Map(normalizedPhotos.map((p) => [p.index, defaultBlueprintForPhoto(p.index)])),
+          analyzedBy: 'chatgpt-manual:pending',
+        }
+      : analyze
+        ? await analyzeFacebookConceptPhotos({
+            photos: normalizedPhotos,
+            authorName: scraped.authorName,
+            caption: scraped.caption,
+            engine: resolvedEngine,
+            modelName: resolvedModel,
+            thinkingLevel: resolvedThinking,
+            policySafe: resolvedGender === 'bikini',
+            manualSubmit,
+          })
+        : { titleVi: scraped.authorName || `Concept (${normalizedPhotos.length} ảnh)`, sceneTag: 'other', blueprints: new Map(), analyzedBy: 'none' }
+  );
 
   for (const p of normalizedPhotos) {
     const bp = normalizeBlueprint(ai.blueprints?.get?.(p.index), p.index);
@@ -238,17 +254,20 @@ export async function importFbConcepts({
   gender = null,
   maxPhotos = 35,
   allowPreviewFallback = false,
-  engine = 'gemini-web',
-  modelName = 'Neon',
-  thinkingLevel = 'Trung bình',
+  engine,
+  modelName,
+  thinkingLevel,
   manualSubmit = true,
 } = {}) {
   const inputStr = command || (Array.isArray(urls) ? urls.join('\n') : String(urls || ''));
   const parsed = parseFbCommandInput(inputStr, normalizeFbGender(gender));
-  const resolvedGender = parsed.gender;
+  const resolvedGender = parsed.gender || normalizeFbGender(gender);
   if (!resolvedGender) {
-    throw new Error('Vui lòng chỉ rõ nạp vào Kho Nam hoặc Kho Nữ (ví dụ: "/fb nam <link>" hoặc "/fb nu <link>").');
+    throw new Error('Vui lòng chỉ rõ nạp vào Kho Nam, Kho Nữ hoặc Kho Bikini (ví dụ: "/fb nam <link>", "/fb nu <link>", hoặc "/fb bikini <link>").');
   }
+  const effectiveEngine = engine || (resolvedGender === 'bikini' ? 'chatgpt-manual' : 'gemini-web');
+  const effectiveModel = modelName || (effectiveEngine === 'chatgpt-web' || effectiveEngine === 'chatgpt-manual' ? '6.3 Astra' : 'Neon');
+  const effectiveThinking = thinkingLevel || (effectiveEngine === 'chatgpt-web' || effectiveEngine === 'chatgpt-manual' ? 'Medium' : 'Trung bình');
   if (!parsed.urls.length) {
     throw new Error('Chưa tìm thấy đường dẫn bài viết Facebook hợp lệ nào.');
   }
@@ -283,9 +302,9 @@ export async function importFbConcepts({
       const view = await upsertAnalyzedFbConcept({
         gender: resolvedGender,
         scraped,
-        engine,
-        modelName,
-        thinkingLevel,
+        engine: effectiveEngine,
+        modelName: effectiveModel,
+        thinkingLevel: effectiveThinking,
         manualSubmit,
       });
       fs.rmSync(path.join(DIRS.fbConcepts, tmpId), { recursive: true, force: true });
@@ -293,6 +312,18 @@ export async function importFbConcepts({
     } catch (err) {
       fs.rmSync(path.join(DIRS.fbConcepts, tmpId), { recursive: true, force: true });
       const msg = String(err?.message || '');
+      if (/Chưa đăng nhập ChatGPT|Cloudflare|xác minh/i.test(msg)) {
+        return {
+          ok: false,
+          reason: /Cloudflare|xác minh/i.test(msg) ? 'chatgpt_cloudflare' : 'chatgpt_login',
+          needChatgptLogin: true,
+          message: msg,
+          gender: resolvedGender,
+          imported,
+          errors,
+          concepts: listFbConcepts({ gender: resolvedGender }),
+        };
+      }
       if (/Chưa đăng nhập Google|CAPTCHA|Không thấy model|Không tìm thấy Chrome/i.test(msg)) {
         return {
           ok: false,
@@ -358,16 +389,23 @@ export function updateFbConcept(id, patch = {}) {
   return viewFbConcept(c);
 }
 
-export async function reanalyzeFbConcept(id, { engine = 'gemini-web', modelName = 'Neon', thinkingLevel = 'Trung bình', manualSubmit = true } = {}) {
+export async function reanalyzeFbConcept(id, { engine, modelName, thinkingLevel, manualSubmit = true } = {}) {
   const c = getFbConcept(id);
   if (!c) throw new Error('Không tìm thấy Concept Facebook này');
+  const effectiveEngine = engine || (c.gender === 'bikini' ? 'chatgpt-manual' : 'gemini-web');
+  if (effectiveEngine === 'chatgpt-manual') {
+    throw new Error('Concept Bikini đang dùng chế độ ChatGPT cá nhân — bấm "Mở thư mục ảnh + Copy Prompt" rồi dán kết quả JSON vào khung.');
+  }
+  const effectiveModel = modelName || (effectiveEngine === 'chatgpt-web' ? '6.3 Astra' : 'Neon');
+  const effectiveThinking = thinkingLevel || (effectiveEngine === 'chatgpt-web' ? 'Medium' : 'Trung bình');
   const ai = await analyzeFacebookConceptPhotos({
     photos: c.photos,
     authorName: c.authorName,
     caption: c.caption,
-    engine,
-    modelName,
-    thinkingLevel,
+    engine: effectiveEngine,
+    modelName: effectiveModel,
+    thinkingLevel: effectiveThinking,
+    policySafe: c.gender === 'bikini',
     manualSubmit,
   });
   for (const p of c.photos) {
@@ -398,4 +436,90 @@ export function deleteFbConcept(id) {
   fs.rmSync(path.join(DIRS.fbConcepts, removed.id), { recursive: true, force: true });
   save();
   return { ok: true, id: removed.id };
+}
+
+/**
+ * Chuẩn bị thư mục ảnh đánh số 01..N + file 00_PROMPT_PHAN_TICH.txt (ngôn từ catalog mùa hè an toàn)
+ * để người dùng kéo thả vào Chrome ChatGPT cá nhân (không bị Cloudflare) rồi dán JSON trả về.
+ */
+export function prepareManualConceptAnalysis(id, { openFolder = true } = {}) {
+  const c = getFbConcept(id);
+  if (!c) throw new Error('Không tìm thấy Concept Facebook này');
+  const validPhotos = (c.photos || []).filter((p) => p?.rawPath && fs.existsSync(p.rawPath));
+  if (!validPhotos.length) throw new Error('Concept này không còn ảnh nào trên đĩa');
+
+  const safeId = String(c.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'concept';
+  const folder = path.join(DIRS.tmp, `manual-concept-${safeId}`);
+  fs.rmSync(folder, { recursive: true, force: true });
+  fs.mkdirSync(folder, { recursive: true });
+
+  const prompt = buildBikiniAnalysisPrompt({
+    authorName: c.authorName || '',
+    caption: c.caption || '',
+    batchIndexes: validPhotos.map((p) => p.index),
+    includeConceptMeta: true,
+  });
+
+  const promptFile = path.join(folder, '00_PROMPT_PHAN_TICH.txt');
+  fs.writeFileSync(promptFile, prompt + '\n', 'utf8');
+
+  const files = ['00_PROMPT_PHAN_TICH.txt'];
+  for (let i = 0; i < validPhotos.length; i++) {
+    const p = validPhotos[i];
+    const ext = path.extname(p.rawPath) || '.jpg';
+    const fname = `${String(p.index || i + 1).padStart(2, '0')}${ext}`;
+    fs.copyFileSync(p.rawPath, path.join(folder, fname));
+    files.push(fname);
+  }
+
+  const opened = openFolder ? openFolderInExplorer(folder) : false;
+  return {
+    ok: true,
+    opened,
+    conceptId: c.id,
+    folder,
+    files,
+    photoCount: validPhotos.length,
+    prompt,
+    chatgptUrl: 'https://chatgpt.com/',
+  };
+}
+
+/**
+ * Đọc JSON 6 lớp mà người dùng copy từ ChatGPT cá nhân, lọc sạch từ nhạy cảm & lưu vào Concept.
+ */
+export function applyManualConceptAnalysis(id, { rawText = '', modelLabel = '6.3 Astra' } = {}) {
+  const c = getFbConcept(id);
+  if (!c) throw new Error('Không tìm thấy Concept Facebook này');
+  const text = String(rawText || '').trim();
+  if (!text) throw new Error('Vui lòng dán câu trả lời JSON từ ChatGPT vào ô trước khi lưu.');
+
+  const parsed = parseConceptAnalysisJson(text);
+  if (!parsed || !Array.isArray(parsed.photos) || !parsed.photos.length) {
+    throw new Error('Không đọc được JSON hợp lệ có mảng "photos". Hãy copy nguyên khối ```json ... ``` từ ChatGPT.');
+  }
+
+  const analyzedBy = `chatgpt-manual:${String(modelLabel || '6.3 Astra').trim()}`;
+  const rows = parsed.photos;
+  c.photos.forEach((p, pos) => {
+    const matched = rows.find((r) => Number(r?.photoIndex) === p.index) || rows[pos] || null;
+    if (!matched) return;
+    const normalized = normalizeBlueprint({ ...matched, analyzedBy, aiAnalyzed: true }, p.index);
+    for (const field of ['bottomCropBoundary', 'cameraPrompt', 'expressionPrompt', 'propsPrompt', 'lightingPrompt', 'posePrompt', 'sceneAnchor']) {
+      if (normalized[field]) normalized[field] = sanitizePolicySafeText(normalized[field]);
+    }
+    p.blueprint = normalized;
+    if (typeof p.selected !== 'boolean') p.selected = true;
+  });
+
+  if (!c.titleEdited && parsed.conceptTitleVi) {
+    c.title = String(parsed.conceptTitleVi).trim().slice(0, 80);
+  }
+  if (SCENE_TAGS.includes(parsed.sceneTag)) {
+    c.sceneTag = parsed.sceneTag;
+  }
+  c.analysisEngine = analyzedBy;
+  c.updatedAt = Date.now();
+  save();
+  return viewFbConcept(c);
 }

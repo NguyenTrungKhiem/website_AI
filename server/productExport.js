@@ -459,7 +459,7 @@ export function buildProductRows(run, { override = null } = {}) {
   if (!pi) return [];
   const gender = (run.workflow === 'anh-model-nam' || run.workflow === 'fb-concept-nam' || run.workflow === 'anh-ngoai-nam')
     ? 'male'
-    : (run.workflow === 'anh-model' || run.workflow === 'fb-concept-nu' || run.workflow === 'anh-ngoai-nu')
+    : (run.workflow === 'anh-model' || run.workflow === 'fb-concept-nu' || run.workflow === 'bikini-concept' || run.workflow === 'anh-ngoai-nu')
       ? 'female'
       : null;
   const wfName = WORKFLOWS[run.workflow]?.name || run.workflow;

@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { callGeminiWithFallback } from './geminiFashion.js';
 import { DEFAULT_GEMINI_WEB_URL, collectJsonCandidates, runGeminiWebPrompt } from './geminiWeb.js';
+import { DEFAULT_CHATGPT_WEB_URL, runChatgptWebPrompt } from './chatgptWeb.js';
+import { buildBikiniAnalysisPrompt, sanitizePolicySafeText } from './workflows/bikini-prompts.js';
 import { db } from './db.js';
 
 export const SCENE_TAGS = ['cafe', 'street', 'indoor', 'outdoor', 'studio', 'other'];
@@ -189,7 +191,9 @@ export async function analyzeFacebookConceptPhotos({
   thinkingLevel = db.settings?.fbConceptThinkingLevel || 'Trung bình',
   manualSubmit = true,
   geminiWebUrl = db.settings?.geminiWebUrl || DEFAULT_GEMINI_WEB_URL,
-  runWeb = runGeminiWebPrompt,
+  chatgptWebUrl = db.settings?.chatgptWebUrl || DEFAULT_CHATGPT_WEB_URL,
+  runWeb = null,
+  policySafe = false,
   onProgress = () => {},
   apiKey = db.settings?.geminiApiKey || process.env.GEMINI_API_KEY || '',
   model = db.settings?.geminiModel || 'gemini-2.5-flash',
@@ -199,12 +203,18 @@ export async function analyzeFacebookConceptPhotos({
     return { titleVi: authorName ? `Concept – ${authorName}` : 'Concept Facebook', sceneTag: 'other', blueprints: new Map(), analyzedBy: 'none' };
   }
 
-  const useWebEngine = engine !== 'api';
+  const isChatgptWeb = engine === 'chatgpt-web';
+  const useWebEngine = isChatgptWeb || engine !== 'api';
+  const effectiveModel = isChatgptWeb ? (modelName && modelName !== 'Neon' ? modelName : '6.3 Astra') : modelName;
+  const effectiveThinking = isChatgptWeb ? (thinkingLevel && thinkingLevel !== 'Trung bình' ? thinkingLevel : 'Medium') : thinkingLevel;
+  const webRunner = runWeb || (isChatgptWeb ? runChatgptWebPrompt : runGeminiWebPrompt);
   const cleanKey = String(apiKey || '').trim();
   const blueprints = new Map();
   let titleVi = '';
   let sceneTag = 'other';
-  let resolvedAnalyzer = useWebEngine ? `gemini-web:${modelName}` : `gemini-api:${model}`;
+  let resolvedAnalyzer = isChatgptWeb
+    ? `chatgpt-web:${effectiveModel}`
+    : (useWebEngine ? `gemini-web:${effectiveModel}` : `gemini-api:${model}`);
 
   if (!useWebEngine && !cleanKey) {
     for (const p of validPhotos) blueprints.set(p.index, defaultBlueprintForPhoto(p.index));
@@ -220,40 +230,47 @@ export async function analyzeFacebookConceptPhotos({
   for (let start = 0; start < validPhotos.length; start += BATCH_SIZE) {
     const chunk = validPhotos.slice(start, start + BATCH_SIZE);
     const includeMeta = start === 0;
-    const promptText = buildAnalysisPrompt({
-      authorName,
-      caption,
-      batchIndexes: chunk.map((p) => p.index),
-      includeConceptMeta: includeMeta,
-    });
+    const promptText = (isChatgptWeb || policySafe)
+      ? buildBikiniAnalysisPrompt({
+          authorName,
+          caption,
+          batchIndexes: chunk.map((p) => p.index),
+          includeConceptMeta: includeMeta,
+        })
+      : buildAnalysisPrompt({
+          authorName,
+          caption,
+          batchIndexes: chunk.map((p) => p.index),
+          includeConceptMeta: includeMeta,
+        });
 
     if (useWebEngine) {
       let json = null;
-      let usedModelLabel = modelName;
+      let usedModelLabel = effectiveModel;
       try {
-        const webRes = await runWeb({
+        const webRes = await webRunner({
           filePaths: chunk.map((p) => p.rawPath),
           prompt: promptText,
-          modelName,
-          thinkingLevel,
+          modelName: effectiveModel,
+          thinkingLevel: effectiveThinking,
           manualSubmit,
-          url: geminiWebUrl,
+          url: isChatgptWeb ? chatgptWebUrl : geminiWebUrl,
           timeoutMs: 300_000,
           expectJson: true,
           onProgress: (m) => onProgress?.(`[Lô ${Math.floor(start / BATCH_SIZE) + 1}] ${m}`),
         });
-        usedModelLabel = webRes?.selectedModel || modelName;
-        resolvedAnalyzer = `gemini-web:${usedModelLabel}`;
+        usedModelLabel = webRes?.selectedModel || effectiveModel;
+        resolvedAnalyzer = isChatgptWeb ? `chatgpt-web:${usedModelLabel}` : `gemini-web:${usedModelLabel}`;
         json = parseConceptAnalysisJson(webRes?.rawText, webRes?.codeBlocks);
         if (!json) {
-          throw new Error(`Gemini Web (${usedModelLabel}) chưa trả về đúng định dạng JSON phân tích.`);
+          throw new Error(`${isChatgptWeb ? 'ChatGPT' : 'Gemini Web'} (${usedModelLabel}) chưa trả về đúng định dạng JSON phân tích.`);
         }
       } catch (err) {
         const msg = String(err?.message || '');
-        if (/Chưa đăng nhập Google|CAPTCHA|Không tìm thấy Chrome|Không (?:tìm )?thấy model|Không (?:tìm )?thấy nút đính kèm|Không (?:tìm )?thấy ô nhập prompt/i.test(msg)) {
+        if (/Chưa đăng nhập (?:Google|ChatGPT)|CAPTCHA|Cloudflare|xác minh|Không tìm thấy Chrome|Không (?:tìm )?thấy model|Không (?:tìm )?thấy nút đính kèm|Không (?:tìm )?thấy ô nhập prompt/i.test(msg)) {
           throw err;
         }
-        console.warn(`[FB Concept Analyzer · Neon Web] Lỗi phân tích lô ${start + 1}:`, msg);
+        console.warn(`[FB Concept Analyzer · ${isChatgptWeb ? 'ChatGPT Web' : 'Neon Web'}] Lỗi phân tích lô ${start + 1}:`, msg);
         for (const p of chunk) blueprints.set(p.index, defaultBlueprintForPhoto(p.index));
         continue;
       }
@@ -265,7 +282,13 @@ export async function analyzeFacebookConceptPhotos({
       const rows = Array.isArray(json?.photos) ? json.photos : [];
       chunk.forEach((p, pos) => {
         const matched = rows.find((r) => Number(r?.photoIndex) === p.index) || rows[pos] || null;
-        blueprints.set(p.index, normalizeBlueprint({ ...matched, analyzedBy: resolvedAnalyzer, aiAnalyzed: true }, p.index));
+        const normalized = normalizeBlueprint({ ...matched, analyzedBy: resolvedAnalyzer, aiAnalyzed: true }, p.index);
+        if (isChatgptWeb || policySafe) {
+          for (const field of ['bottomCropBoundary', 'cameraPrompt', 'expressionPrompt', 'propsPrompt', 'lightingPrompt', 'posePrompt', 'sceneAnchor']) {
+            if (normalized[field]) normalized[field] = sanitizePolicySafeText(normalized[field]);
+          }
+        }
+        blueprints.set(p.index, normalized);
       });
     } else {
       const parts = [

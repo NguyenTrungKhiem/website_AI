@@ -56,7 +56,8 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   // Chế độ "Ảnh ngoài & Excel" (nạp ảnh ChatGPT / máy tính trực tiếp, 0s, không qua Google Flow)
   const isExternalImages = !!wf.externalImagesMode;
   // Tự động chọn KOL (kol-nu / kol-nam) & lấy con trỏ xoay vòng bối cảnh cho module Ảnh model mặc đồ
-  const isLookbook = !!wf.modelOutfits && !isExternalImages;
+  const hasVisibleModelOutfits = !!wf.modelOutfits && !wf.modelOutfits.hidden;
+  const isLookbook = hasVisibleModelOutfits && !isExternalImages;
   const lookbookOutfitLen = isLookbook && Array.isArray(inputs[wf.modelOutfits.key]) && inputs[wf.modelOutfits.key].length ? inputs[wf.modelOutfits.key].length : 5;
   const [autoSetup, setAutoSetup] = useState(null);
   const autoKolRef = useRef({});
@@ -125,7 +126,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   if (wf.sunoMode && (!options.audioId || !state.audios.some((a) => a.id === options.audioId))) {
     missing.push('File nhạc Suno (.mp3)');
   }
-  const modelOutfitsKey = wf.modelOutfits?.key || null;
+  const modelOutfitsKey = hasVisibleModelOutfits ? wf.modelOutfits.key : null;
   const modelOutfits = modelOutfitsKey
     ? (Array.isArray(inputs[modelOutfitsKey]) && inputs[modelOutfitsKey].length ? inputs[modelOutfitsKey] : [emptyModelOutfit()])
     : null;
@@ -146,7 +147,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
     if (!selectedFbConcept) missing.push('Concept Facebook trong kho');
     else if (fbSlideCount === 0) missing.push('Ảnh mẫu trong Concept Facebook');
   }
-  if (wf.modelOutfits) {
+  if (hasVisibleModelOutfits) {
     for (const msg of validateModelOutfitsClient(wf.modelOutfits, effectiveModelOutfits, state.assets)) missing.push(msg);
   }
   // Quy trình cần ảnh mặt sau cho từng trang phục: chưa chọn và cũng chưa có ảnh mặt sau tạo từ ảnh đó -> chưa chạy được
@@ -268,7 +269,9 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
       <h1>{wf.icon} {wf.tab ? `${wf.tab.title} – ${wf.tab.label}` : wf.name}</h1>
       <p className="muted">{wf.description}</p>
       <p className="small muted">
-        Đang tạo bằng: <b>{engine === 'mock' ? 'engine giả (thử nghiệm)' : 'Google Flow tự động'}</b>
+        {wf.id === 'bikini-concept'
+          ? <>Đang chạy Bán tự động: <b>Tách nền = Google Flow tự động</b> · <b>Phân tích &amp; tạo ảnh Bikini = ChatGPT trên Chrome cá nhân của bạn (0% Cloudflare)</b></>
+          : <>Đang tạo bằng: <b>{engine === 'mock' ? 'engine giả (thử nghiệm)' : 'Google Flow tự động'}</b></>}
         {' · '}<a onClick={() => go('settings')}>cài đặt</a>
       </p>
       {engine !== 'mock' && <FlowImageModelBar state={state} refresh={refresh} />}
@@ -434,6 +437,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
           <FbConceptPanel
             wfId={wf.id}
             gender={wf.fbConceptMode.gender}
+            analyzer={wf.fbConceptMode.analyzer || 'gemini'}
             state={state}
             refresh={refresh}
             inputs={inputs}
@@ -442,7 +446,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
             setOptions={setOptions}
           />
         )}
-        {wf.modelOutfits && (
+        {hasVisibleModelOutfits && (
           <>
             <ShopBatchPanel
               wfId={wf.id}
@@ -1019,7 +1023,7 @@ function OutputGallery({ run: r, jobs, state, refresh, onOpenProducts = null }) 
   const byId = useMemo(() => Object.fromEntries(jobs.map((j) => [j.id, j])), [jobs]);
   const [savedMsg, setSavedMsg] = useState('');
   const [zoom, setZoom] = useState(null); // { key, coded } ảnh kết quả đang phóng to (coded = xem bản có mã)
-  const isFbConceptRun = r.workflow === 'fb-concept-nu' || r.workflow === 'fb-concept-nam';
+  const isFbConceptRun = r.workflow === 'fb-concept-nu' || r.workflow === 'fb-concept-nam' || r.workflow === 'bikini-concept';
   const defaultPerPost = isFbConceptRun ? Math.min(35, Math.max(2, r.outputs.length || 5)) : 5;
   const [slideMode, setSlideMode] = useState(false);
   const [perPost, setPerPost] = useState(defaultPerPost);

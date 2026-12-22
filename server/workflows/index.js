@@ -6,6 +6,7 @@ import anhModel from './anh-model.js';
 import anhModelNam from './anh-model-nam.js';
 import fbConceptNu from './fb-concept-nu.js';
 import fbConceptNam from './fb-concept-nam.js';
+import bikiniConcept from './bikini-concept.js';
 import anhNgoaiNu from './anh-ngoai-nu.js';
 import anhNgoaiNam from './anh-ngoai-nam.js';
 import fashionV2v from './fashion-v2v.js';
@@ -30,6 +31,7 @@ export const WORKFLOWS = {
   [anhModelNam.id]: anhModelNam,
   [fbConceptNu.id]: fbConceptNu,
   [fbConceptNam.id]: fbConceptNam,
+  [bikiniConcept.id]: bikiniConcept,
   [anhNgoaiNu.id]: anhNgoaiNu,
   [anhNgoaiNam.id]: anhNgoaiNam,
 };

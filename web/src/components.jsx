@@ -28,6 +28,7 @@ export function ConfirmButton({ onConfirm, children, armedText = 'Bấm lần n�
 
 const STATUS = {
   queued: ['Đang chờ', 'gray'],
+  waiting_manual: ['🖐 Chờ ảnh ChatGPT', 'purple'],
   running: ['Đang tạo…', 'blue'],
   done: ['Xong', 'green'],
   failed: ['Lỗi', 'red'],
@@ -996,7 +997,8 @@ export function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter
   images.forEach((im, i) => { const id = assetIdOf(im); if (id) srcNo[id] = i + 1; });
   const results = assets.filter((a) => srcNo[a.fromAssetId]).sort((a, b) => a.createdAt - b.createdAt);
   const jobOf = (assetId) => jobs.filter((j) => j.meta?.cleanOf === assetId).sort((a, b) => b.createdAt - a.createdAt)[0];
-  const isWorking = (j) => j && (j.status === 'running' || j.status === 'queued');
+  const [manualMsg, setManualMsg] = useState('');
+  const isWorking = (j) => j && (j.status === 'running' || j.status === 'queued' || j.status === 'waiting_manual');
   const curAssetId = assetIdOf(cur);
   const curJob = curAssetId ? jobOf(curAssetId) : null;
   const blockingJob = curJob?.status === 'queued' ? jobs.find((j) => j.status === 'running' && j.id !== curJob.id) : null;
@@ -1014,7 +1016,7 @@ export function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter
     return () => removeEventListener('keydown', onKey);
   });
 
-  const clean = (im) => run(async () => { await api.cleanAsset(await ensureAsset(im), prompt); await refresh(); });
+  const clean = (im, extra = {}) => run(async () => { await api.cleanAsset(await ensureAsset(im), prompt, extra); await refresh(); });
   const retry = (r) => run(async () => { await api.cleanAsset(r.fromAssetId, prompt); await refresh(); });
   const importFromFlow = (sourceAssetId) => run(async () => {
     const aId = sourceAssetId || await ensureAsset(cur);
@@ -1079,13 +1081,70 @@ export function ExtractPopup({ images, startIdx, kind, state, refresh, busyOuter
               <button className="primary" disabled={busy || isWorking(curJob) || !prompt.trim()} onClick={() => clean(cur)}>
                 ✨ Làm sạch ảnh này {engine === 'mock' ? '(engine giả)' : '(Flow, 0 credit)'}
               </button>
+              <button disabled={busy || isWorking(curJob) || !prompt.trim()} onClick={() => clean(cur, { engine: 'chatgpt' })} title="Gửi ảnh sản phẩm sang ChatGPT Web (6.3 Astra) để làm sạch — dùng khi ảnh đồ bơi/bikini bị Google Flow chặn">
+                🤖 Làm sạch bằng ChatGPT
+              </button>
               <button disabled={busy} onClick={() => importFromFlow()} title="Tải ảnh mới nhất vừa render xong trong cửa sổ Chrome của Google Flow về làm ảnh sạch cho ảnh này (dùng khi bạn tự render bằng tay trên Flow hoặc Flow tải về bị lỗi)">
                 📥 Tải ảnh từ Flow
               </button>
               <button disabled={busy} onClick={pickSource} title="Dùng nguyên ảnh này, không làm sạch">✓ Chọn ảnh này</button>
             </div>
           )}
-          {isWorking(curJob) && (
+          {isWorking(curJob) && curJob.meta?.imageEngine === 'chatgpt-manual' && curJob.status === 'waiting_manual' && (
+            <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 8, background: 'rgba(139, 92, 246, 0.12)', border: '1px solid rgba(139, 92, 246, 0.35)' }}>
+              <small><b>🖐 Chờ bạn tạo ảnh sạch trên ChatGPT cá nhân</b> (0% Cloudflare):</small>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <button
+                  type="button"
+                  className="small-btn primary"
+                  disabled={busy}
+                  onClick={() => run(async () => {
+                    const res = await api.openJobInputs(curJob.id);
+                    if (res.manualPrompt) await navigator.clipboard?.writeText(res.manualPrompt).catch(() => {});
+                    setManualMsg('✓ Đã mở ảnh + copy prompt! Dán sang ChatGPT cá nhân rồi tải ảnh về.');
+                  })}
+                >
+                  📂 Mở ảnh + 📋 Copy Prompt
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={() => window.open('https://chatgpt.com/', '_blank', 'noopener,noreferrer')}
+                >
+                  🌐 Mở chatgpt.com ↗
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={busy}
+                  onClick={() => run(async () => {
+                    const res = await api.importJobFromDownloads(curJob.id);
+                    setManualMsg(`✓ Đã lấy ảnh từ Downloads: ${res.importedFile}`);
+                    await refresh();
+                  })}
+                >
+                  📥 Lấy từ Downloads
+                </button>
+                <FileDrop accept="image/*" onFiles={(files) => files?.[0] && run(async () => {
+                  await api.uploadJobResult(curJob.id, files[0]);
+                  setManualMsg(`✓ Đã nạp ảnh: ${files[0].name}`);
+                  await refresh();
+                })}>
+                  <button type="button" className="small-btn" disabled={busy}>📁 Nạp ảnh từ máy</button>
+                </FileDrop>
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={busy}
+                  onClick={() => run(async () => { await api.cancelJob(curJob.id); await refresh(); })}
+                >
+                  ✕ Huỷ
+                </button>
+              </div>
+              {manualMsg && <small style={{ color: '#86efac' }}>{manualMsg}</small>}
+            </div>
+          )}
+          {isWorking(curJob) && !(curJob.meta?.imageEngine === 'chatgpt-manual' && curJob.status === 'waiting_manual') && (
             <div className="row between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
               <small className="muted">
                 ⏳ {curJob.attempts?.at(-1)?.progress || (blockingJob ? `Đang chờ đến lượt (đang chạy: ${blockingJob.videoLabel})…` : 'Đang chờ đến lượt…')}
@@ -1207,6 +1266,20 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
     setTimeout(() => setManualMsg(''), 2500);
   };
 
+  const isManualChatgpt = job.meta?.imageEngine === 'chatgpt-manual';
+
+  const openInputsAndCopy = () =>
+    run(async () => {
+      const res = await api.openJobInputs(job.id);
+      const textToCopy = res.manualPrompt || manualText;
+      if (textToCopy) await navigator.clipboard?.writeText(textToCopy).catch(() => {});
+      setManualMsg(
+        res.inputCount > 0
+          ? `✓ Đã mở ${res.inputCount} ảnh (01..${String(res.inputCount).padStart(2, '0')}) & copy prompt! Dán sang ChatGPT cá nhân.`
+          : '✓ Đã mở thư mục & copy prompt!'
+      );
+    });
+
   const openInputs = () =>
     run(async () => {
       const res = await api.openJobInputs(job.id);
@@ -1277,13 +1350,29 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
           ) : job.outputUrl ? (
             <video key={job.outputUrl} src={job.outputUrl} controls preload="metadata" poster={job.thumbUrl || undefined} />
           ) : (
-            <div className="placeholder">{job.status === 'failed' ? '⚠️' : '⏳'}</div>
+            <div className="placeholder">{job.status === 'failed' ? '⚠️' : job.status === 'waiting_manual' ? '🖐' : '⏳'}</div>
           )}
           <figcaption>
             {compact ? <Badge status={job.status} /> : 'Kết quả'} {active ? `(lần ${active.n})` : ''}
           </figcaption>
         </figure>
       </div>
+      {job.status === 'waiting_manual' && (
+        <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 8, background: 'rgba(139, 92, 246, 0.12)', border: '1px solid rgba(139, 92, 246, 0.35)' }}>
+          <small><b>🖐 Tạo ảnh trên Chrome ChatGPT cá nhân</b> (kéo ảnh <code>01..{String(job.inputCount || 2).padStart(2, '0')}</code> + dán prompt → tải ảnh về → bấm Lấy từ Downloads):</small>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
+            <button type="button" className="small-btn primary" disabled={busy} onClick={openInputsAndCopy}>
+              📂 Mở ảnh + 📋 Copy Prompt
+            </button>
+            <button type="button" className="small-btn" onClick={() => window.open('https://chatgpt.com/', '_blank', 'noopener,noreferrer')}>
+              🌐 Mở chatgpt.com ↗
+            </button>
+            <button type="button" className="small-btn" disabled={busy} onClick={importDownloads}>
+              📥 Lấy từ Downloads
+            </button>
+          </div>
+        </div>
+      )}
       {job.status === 'running' && job.attempts.at(-1)?.progress && (
         <small className="muted">⏳ {job.attempts.at(-1).progress}</small>
       )}
@@ -1345,18 +1434,31 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
                 ✕ Huỷ
               </button>
             )}
-            <button
-              disabled={busy || job.status === 'running' || job.status === 'queued'}
-              title={job.type === 'image'
-                ? 'Tải ảnh mới nhất đã render xong trong cửa sổ Chrome Google Flow (ô đầu lưới) gán cho ảnh này — dùng khi Flow đã tạo xong mà tải về lỗi'
-                : 'Tải video mới nhất vừa render xong trong cửa sổ Chrome Google Flow gán cho video này'}
-              onClick={() => run(async () => {
-                await api.importFlowJob(job.id);
-                await refresh();
-              })}
-            >
-              📥 Lấy từ Flow
-            </button>
+            {isManualChatgpt ? null : job.meta?.imageEngine === 'chatgpt' ? (
+              <button
+                disabled={busy || job.status === 'running' || job.status === 'queued'}
+                title="Tải ảnh mới nhất vừa render xong trong cửa sổ Chrome ChatGPT gán cho job này"
+                onClick={() => run(async () => {
+                  await api.importChatgptJob(job.id);
+                  await refresh();
+                })}
+              >
+                📥 Lấy ảnh từ ChatGPT
+              </button>
+            ) : (
+              <button
+                disabled={busy || job.status === 'running' || job.status === 'queued'}
+                title={job.type === 'image'
+                  ? 'Tải ảnh mới nhất đã render xong trong cửa sổ Chrome Google Flow (ô đầu lưới) gán cho ảnh này — dùng khi Flow đã tạo xong mà tải về lỗi'
+                  : 'Tải video mới nhất vừa render xong trong cửa sổ Chrome Google Flow gán cho video này'}
+                onClick={() => run(async () => {
+                  await api.importFlowJob(job.id);
+                  await refresh();
+                })}
+              >
+                📥 Lấy từ Flow
+              </button>
+            )}
             <button
               disabled={job.status === 'running' || job.status === 'queued'}
               onClick={() => { setPrompt(job.prompt); setEditing(true); }}

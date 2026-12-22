@@ -32,12 +32,16 @@ const POSTURE_LABELS = {
   crouching: 'Ngồi xổm',
 };
 
-function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, thinkingLevel = 'Trung bình', onChangeThinkingLevel, onClose, onApply, onNeedGeminiLogin, onOpenGeminiLogin, refresh }) {
+function ConceptDetailModal({ concept, analyzer = 'gemini', modelName = 'Neon', onChangeModelName, thinkingLevel = 'Trung bình', onChangeThinkingLevel, onClose, onApply, onNeedGeminiLogin, onOpenGeminiLogin, onNeedChatgptLogin, onOpenChatgptLogin, refresh }) {
+  const isManualChatgpt = analyzer === 'chatgpt-manual' || concept.gender === 'bikini';
+  const isChatgpt = !isManualChatgpt && analyzer === 'chatgpt';
   const { busy, error, run } = useAction();
   const [title, setTitle] = useState(concept.title || '');
   const [showCleaned, setShowCleaned] = useState(false);
   const [localPhotos, setLocalPhotos] = useState(() => concept.photos || []);
   const [neonBanner, setNeonBanner] = useState('');
+  const [manualJson, setManualJson] = useState('');
+  const [manualNotice, setManualNotice] = useState('');
 
   useEffect(() => {
     setTitle(concept.title || '');
@@ -79,11 +83,28 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
     onClose();
   });
 
+  const prepareManualAnalysis = () => run(async () => {
+    setManualNotice('');
+    const res = await api.prepareManualConceptAnalysis(concept.id);
+    if (res.prompt) await navigator.clipboard?.writeText(res.prompt).catch(() => {});
+    setManualNotice(`✓ Đã mở thư mục ${res.photoCount} ảnh (01..${String(res.photoCount).padStart(2, '0')}) & copy prompt an toàn! Kéo thả ảnh + dán prompt vào ChatGPT cá nhân (6.3 Astra Medium).`);
+  });
+
+  const applyManualAnalysis = () => run(async () => {
+    setManualNotice('');
+    const updated = await api.applyManualConceptAnalysis(concept.id, manualJson);
+    setLocalPhotos(updated.photos || []);
+    setTitle(updated.title || '');
+    setManualJson('');
+    setManualNotice('✓ Đã lưu phân tích 6 lớp từ ChatGPT vào Concept Bikini!');
+    await refresh();
+  });
+
   const reanalyze = () => run(async () => {
     setNeonBanner('');
     try {
       const updated = await api.reanalyzeFbConcept(concept.id, {
-        engine: 'gemini-web',
+        engine: isChatgpt ? 'chatgpt-web' : 'gemini-web',
         modelName,
         thinkingLevel,
         manualSubmit: true,
@@ -93,6 +114,11 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
       await refresh();
     } catch (err) {
       const msg = String(err?.message || '');
+      if (isChatgpt && /Chưa đăng nhập ChatGPT|Cloudflare|xác minh/i.test(msg)) {
+        setNeonBanner(msg);
+        onNeedChatgptLogin?.(msg);
+        return;
+      }
       if (/Chưa đăng nhập Google|CAPTCHA|Không thấy model/i.test(msg)) {
         setNeonBanner(msg);
         onNeedGeminiLogin?.(msg);
@@ -115,7 +141,7 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
               style={{ fontWeight: 700, fontSize: 16 }}
             />
             <div className="row small muted" style={{ gap: 10, flexWrap: 'wrap' }}>
-              <span>{concept.gender === 'male' ? '👨 Kho Nam' : '👩 Kho Nữ'}</span>
+              <span>{concept.gender === 'bikini' ? '👙 Kho Bikini' : (concept.gender === 'male' ? '👨 Kho Nam' : '👩 Kho Nữ')}</span>
               {concept.authorName && <span>Tác giả FB: <b>{concept.authorName}</b></span>}
               <span>{SCENE_LABELS[concept.sceneTag] || SCENE_LABELS.other}</span>
               {concept.sourceUrl && (
@@ -133,40 +159,92 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
                 {showCleaned ? '🖼️ Đang xem nền sạch' : '✨ Xem nền đã xoá người'}
               </button>
             )}
-            {onChangeModelName && (
+            {!isManualChatgpt && onChangeModelName && (
               <select
                 className="small"
                 style={{ padding: '4px 6px' }}
                 disabled={busy}
                 value={modelName}
                 onChange={(e) => onChangeModelName(e.target.value)}
-                title="Chọn model trên Gemini Web (Neon chuyên sâu hoặc Heli nhanh)"
+                title={isChatgpt ? 'Chọn model trên ChatGPT Web' : 'Chọn model trên Gemini Web (Neon chuyên sâu hoặc Heli nhanh)'}
               >
-                <option value="Neon">Model: Neon</option>
-                <option value="Heli">Model: Heli (Nhanh)</option>
+                {isChatgpt ? (
+                  <>
+                    <option value="6.3 Astra">Model: 6.3 Astra</option>
+                    <option value="GPT-5">Model: GPT-5</option>
+                    <option value="GPT-4o">Model: GPT-4o</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="Neon">Model: Neon</option>
+                    <option value="Heli">Model: Heli (Nhanh)</option>
+                  </>
+                )}
               </select>
             )}
-            {onChangeThinkingLevel && modelName === 'Neon' && (
+            {!isManualChatgpt && onChangeThinkingLevel && (isChatgpt || modelName === 'Neon') && (
               <select
                 className="small"
                 style={{ padding: '4px 6px' }}
                 disabled={busy}
                 value={thinkingLevel}
                 onChange={(e) => onChangeThinkingLevel(e.target.value)}
-                title="Chọn mức tư duy Neon (Trung bình hoặc Thấp trả lời nhanh hơn nhiều so với Cao)"
+                title={isChatgpt ? 'Mức suy luận ChatGPT' : 'Chọn mức tư duy Neon (Trung bình hoặc Thấp trả lời nhanh hơn nhiều so với Cao)'}
               >
-                <option value="Trung bình">Tư duy: Trung bình (Nhanh)</option>
-                <option value="Thấp">Tư duy: Thấp (Siêu nhanh)</option>
-                <option value="Cao">Tư duy: Cao (Chuyên sâu)</option>
+                {isChatgpt ? (
+                  <>
+                    <option value="Medium">Effort: Medium (Cân bằng)</option>
+                    <option value="Low">Effort: Low (Nhanh)</option>
+                    <option value="High">Effort: High (Kỹ)</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="Trung bình">Tư duy: Trung bình (Nhanh)</option>
+                    <option value="Thấp">Tư duy: Thấp (Siêu nhanh)</option>
+                    <option value="Cao">Tư duy: Cao (Chuyên sâu)</option>
+                  </>
+                )}
               </select>
             )}
-            <button type="button" className="small-btn primary-outline" disabled={busy} onClick={reanalyze} title="Hệ thống tự gắn ảnh & dán sẵn prompt vào cửa sổ Chrome Gemini (5 ảnh/lô), bạn chỉ cần bấm nút Gửi (↑)">
-              {busy ? '⏳ Chờ bạn bấm Gửi (↑) trên Chrome Gemini…' : `✨ Phân tích lại (${modelName}${modelName === 'Neon' ? ` · ${thinkingLevel}` : ''})`}
-            </button>
+            {!isManualChatgpt && (
+              <button type="button" className="small-btn primary-outline" disabled={busy} onClick={reanalyze} title={isChatgpt ? 'Gắn ảnh & điền sẵn prompt an toàn vào cửa sổ Chrome ChatGPT (5 ảnh/lô), bạn chỉ cần bấm Gửi' : 'Hệ thống tự gắn ảnh & dán sẵn prompt vào cửa sổ Chrome Gemini (5 ảnh/lô), bạn chỉ cần bấm nút Gửi (↑)'}>
+                {busy ? `⏳ Chờ bạn bấm Gửi trên Chrome ${isChatgpt ? 'ChatGPT' : 'Gemini'}…` : `✨ Phân tích lại (${modelName}${isChatgpt || modelName === 'Neon' ? ` · ${thinkingLevel}` : ''})`}
+              </button>
+            )}
           </div>
         </div>
 
-        {busy && (
+        {isManualChatgpt && (
+          <div className="stack" style={{ gap: 8, padding: '10px 12px', borderRadius: 10, background: 'rgba(139, 92, 246, 0.10)', border: '1px solid rgba(139, 92, 246, 0.35)' }}>
+            <div className="row between" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <b className="small">🖐 Phân tích 6 lớp bằng ChatGPT cá nhân (0% Cloudflare)</b>
+              <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
+                <button type="button" className="small-btn primary" disabled={busy} onClick={prepareManualAnalysis}>
+                  📂 Mở thư mục ảnh + 📋 Copy Prompt (an toàn)
+                </button>
+                <button type="button" className="small-btn" onClick={() => window.open('https://chatgpt.com/', '_blank', 'noopener,noreferrer')}>
+                  🌐 Mở chatgpt.com ↗
+                </button>
+              </div>
+            </div>
+            <textarea
+              rows={3}
+              className="mono small"
+              placeholder='Dán câu trả lời JSON (```json ... ```) từ ChatGPT 6.3 Astra Medium vào đây...'
+              value={manualJson}
+              onChange={(e) => setManualJson(e.target.value)}
+            />
+            <div className="row between" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <small className="muted">Bước 1: Mở ảnh + Copy Prompt → Bước 2: Gửi vào Chrome cá nhân của bạn → Bước 3: Dán JSON vào ô trên rồi bấm Lưu.</small>
+              <button type="button" className="small-btn primary" disabled={busy || !manualJson.trim()} onClick={applyManualAnalysis}>
+                ✓ Áp dụng phân tích 6 lớp
+              </button>
+            </div>
+            {manualNotice && <div className="ok small">{manualNotice}</div>}
+          </div>
+        )}
+
+        {busy && !isManualChatgpt && (
           <div className="merge-note busy small">
             🪟 <b>Chế độ bán tự động:</b> Hệ thống đang tự tải ảnh (tối đa 5 ảnh/lô) &amp; điền sẵn prompt vào cửa sổ <b>Chrome Gemini</b> — bạn chỉ cần <b>bấm nút Gửi (↑)</b> trên Chrome, app sẽ tự đọc kết quả JSON và lưu lại!
           </div>
@@ -174,13 +252,13 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
 
         {neonBanner && (
           <div className="fb-login-alert stack">
-            <div className="small"><b>🔐 Cần đăng nhập Google trên Chrome Gemini (<code>https://gemini.google.com/app</code>):</b> {neonBanner}</div>
+            <div className="small"><b>🔐 {isChatgpt ? 'Cần đăng nhập / xác minh trên Chrome ChatGPT (https://chatgpt.com/):' : <>Cần đăng nhập Google trên Chrome Gemini (<code>https://gemini.google.com/app</code>):</>}</b> {neonBanner}</div>
             <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
               <button type="button" className="small-btn primary" disabled={busy} onClick={reanalyze}>
-                🔄 Đã đăng nhập — Phân tích lại Neon
+                🔄 Đã xong — Phân tích lại
               </button>
-              <button type="button" className="small-btn" disabled={busy} onClick={() => onOpenGeminiLogin?.()}>
-                🪟 Hiện cửa sổ Chrome Gemini
+              <button type="button" className="small-btn" disabled={busy} onClick={() => (isChatgpt ? onOpenChatgptLogin?.() : onOpenGeminiLogin?.())}>
+                🪟 Hiện cửa sổ Chrome {isChatgpt ? 'ChatGPT' : 'Gemini'}
               </button>
             </div>
           </div>
@@ -240,7 +318,7 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
                       <div className="warn-text small">{bp.skipReason}</div>
                     )}
                     <details className="fb-neon-details" onClick={(e) => e.stopPropagation()}>
-                      <summary>🔍 Xem 6 lớp thông số {bp.analyzedBy?.toLowerCase().includes('neon') ? 'Neon' : 'AI'}</summary>
+                      <summary>🔍 Xem 6 lớp thông số {bp.analyzedBy?.toLowerCase().includes('chatgpt') ? 'ChatGPT' : (bp.analyzedBy?.toLowerCase().includes('neon') ? 'Neon' : 'AI')}</summary>
                       <div className="fb-neon-layers">
                         <div><b>🎥 Góc máy &amp; Cắt khung:</b> {bp.cameraPrompt}{bp.bottomCropBoundary ? ` [Cắt đáy: ${bp.bottomCropBoundary}]` : ''}</div>
                         {bp.expressionPrompt && <div><b>😊 Biểu cảm &amp; Ánh mắt:</b> {bp.expressionPrompt}</div>}
@@ -276,6 +354,7 @@ function ConceptDetailModal({ concept, modelName = 'Neon', onChangeModelName, th
 export default function FbConceptPanel({
   wfId,
   gender = 'female',
+  analyzer = 'gemini',
   state,
   refresh,
   inputs,
@@ -283,20 +362,28 @@ export default function FbConceptPanel({
   options,
   setOptions,
 }) {
+  const isBikini = gender === 'bikini';
+  const isManualChatgpt = analyzer === 'chatgpt-manual' || isBikini;
+  const isChatgpt = !isManualChatgpt && analyzer === 'chatgpt';
   const isFemale = gender === 'female';
+  const poolLabel = isBikini ? 'Bikini' : (isFemale ? 'Nữ' : 'Nam');
   const { busy, error, run, setError } = useAction();
   const [fbStatus, setFbStatus] = useState(null);
   const [gemStatus, setGemStatus] = useState(null);
+  const [cgptStatus, setCgptStatus] = useState(null);
+  const modelStoreKey = isChatgpt ? 'wv_fb_chatgpt_model' : 'wv_fb_gemini_model';
+  const thinkStoreKey = isChatgpt ? 'wv_fb_chatgpt_effort' : 'wv_fb_neon_thinking';
   const [modelName, setModelName] = useState(() => {
-    try { return localStorage.getItem('wv_fb_gemini_model') || 'Neon'; } catch { return 'Neon'; }
+    try { return localStorage.getItem(modelStoreKey) || (isChatgpt ? '6.3 Astra' : 'Neon'); } catch { return isChatgpt ? '6.3 Astra' : 'Neon'; }
   });
   const [thinkingLevel, setThinkingLevel] = useState(() => {
-    try { return localStorage.getItem('wv_fb_neon_thinking') || 'Trung bình'; } catch { return 'Trung bình'; }
+    try { return localStorage.getItem(thinkStoreKey) || (isChatgpt ? 'Medium' : 'Trung bình'); } catch { return isChatgpt ? 'Medium' : 'Trung bình'; }
   });
   const [showImporter, setShowImporter] = useState(false);
   const [importText, setImportText] = useState('');
   const [needLoginMsg, setNeedLoginMsg] = useState('');
   const [needGeminiMsg, setNeedGeminiMsg] = useState('');
+  const [needChatgptMsg, setNeedChatgptMsg] = useState('');
   const [importSuccess, setImportSuccess] = useState('');
   const [search, setSearch] = useState('');
   const [sceneFilter, setSceneFilter] = useState('all'); // all | cafe | street | indoor | outdoor | studio | fav | unused | cleaned
@@ -319,18 +406,20 @@ export default function FbConceptPanel({
 
   const refreshFbStatus = () => api.fbStatus().then(setFbStatus).catch(() => {});
   const refreshGemStatus = () => api.geminiWebStatus().then(setGemStatus).catch(() => {});
+  const refreshCgptStatus = () => api.chatgptWebStatus().then(setCgptStatus).catch(() => {});
   useEffect(() => {
     refreshFbStatus();
-    refreshGemStatus();
-  }, [wfId]);
+    if (isChatgpt) refreshCgptStatus();
+    else refreshGemStatus();
+  }, [wfId, isChatgpt]);
 
   const changeModelName = (val) => {
     setModelName(val);
-    try { localStorage.setItem('wv_fb_gemini_model', val); } catch {}
+    try { localStorage.setItem(modelStoreKey, val); } catch {}
   };
   const changeThinkingLevel = (val) => {
     setThinkingLevel(val);
-    try { localStorage.setItem('wv_fb_neon_thinking', val); } catch {}
+    try { localStorage.setItem(thinkStoreKey, val); } catch {}
   };
 
   // Nếu chưa chọn Concept nào mà kho đã có sẵn -> tự chọn Concept mới nhất để tiện bấm Chạy ngay
@@ -370,17 +459,23 @@ export default function FbConceptPanel({
   const doImport = (allowPreviewFallback = false) => run(async () => {
     setNeedLoginMsg('');
     setNeedGeminiMsg('');
+    setNeedChatgptMsg('');
     setImportSuccess('');
     const res = await api.importFbConcepts({
       command: importText,
       gender,
       allowPreviewFallback,
-      engine: 'gemini-web',
+      engine: isManualChatgpt ? 'chatgpt-manual' : (isChatgpt ? 'chatgpt-web' : 'gemini-web'),
       modelName,
       thinkingLevel,
       manualSubmit: true,
     });
     if (!res.ok) {
+      if (res.needChatgptLogin) {
+        setNeedChatgptMsg(res.message || 'Vui lòng đăng nhập hoặc hoàn tất xác minh Cloudflare tại https://chatgpt.com/ trong cửa sổ Chrome ChatGPT vừa mở rồi bấm Nạp lại.');
+        await refreshCgptStatus();
+        return;
+      }
       if (res.needGeminiLogin) {
         setNeedGeminiMsg(res.message || 'Vui lòng đăng nhập tài khoản Google tại https://gemini.google.com/app trong cửa sổ Chrome Gemini vừa mở rồi bấm Nạp lại.');
         await refreshGemStatus();
@@ -396,9 +491,17 @@ export default function FbConceptPanel({
     const last = res.imported?.at(-1);
     await refresh();
     await refreshFbStatus();
-    await refreshGemStatus();
-    if (last) selectConcept(last);
-    setImportSuccess(`✓ Đã nạp & phân tích chuyên sâu bằng Gemini Neon xong ${res.imported?.length || 1} Concept vào Kho ${isFemale ? 'Nữ' : 'Nam'}${res.errors?.length ? ` (${res.errors.length} link lỗi)` : ''}.`);
+    if (isChatgpt) await refreshCgptStatus();
+    else await refreshGemStatus();
+    if (last) {
+      selectConcept(last);
+      if (isManualChatgpt) setDetailId(last.id);
+    }
+    setImportSuccess(
+      isManualChatgpt
+        ? `✓ Đã tải ${res.imported?.length || 1} Concept vào Kho Bikini! Mở khung bên trên để copy prompt & dán JSON từ ChatGPT cá nhân.`
+        : `✓ Đã nạp & phân tích bằng ${isChatgpt ? `ChatGPT ${modelName}` : 'Gemini Neon'} xong ${res.imported?.length || 1} Concept vào Kho ${poolLabel}${res.errors?.length ? ` (${res.errors.length} link lỗi)` : ''}.`
+    );
     setImportText('');
     setShowImporter(false);
   });
@@ -414,6 +517,11 @@ export default function FbConceptPanel({
     await refreshGemStatus();
   });
 
+  const openChatgptLogin = () => run(async () => {
+    await api.openChatgptWeb();
+    await refreshCgptStatus();
+  });
+
   const toggleFav = (e, c) => {
     e.stopPropagation();
     run(async () => {
@@ -422,9 +530,9 @@ export default function FbConceptPanel({
     });
   };
 
-  const moveGender = (e, c) => {
+  const moveGender = (e, c, explicitTarget = null) => {
     e.stopPropagation();
-    const target = isFemale ? 'male' : 'female';
+    const target = explicitTarget || (isFemale ? 'male' : 'female');
     run(async () => {
       await api.updateFbConcept(c.id, { gender: target });
       if (inputs.fbConceptId === c.id) {
@@ -436,7 +544,7 @@ export default function FbConceptPanel({
 
   const removeConcept = (e, c) => {
     e.stopPropagation();
-    if (!confirm(`Xoá Concept "${c.title}" khỏi Kho ${isFemale ? 'Nữ' : 'Nam'}?`)) return;
+    if (!confirm(`Xoá Concept "${c.title}" khỏi Kho ${poolLabel}?`)) return;
     run(async () => {
       await api.deleteFbConcept(c.id);
       if (inputs.fbConceptId === c.id) {
@@ -456,7 +564,7 @@ export default function FbConceptPanel({
     <div className="stack fb-concept-panel">
       <div className="row between" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <b>📚 Kho Concept Facebook – {isFemale ? 'Nữ' : 'Nam'} ({concepts.length} concept)</b>
+          <b>{isBikini ? '👙' : '📚'} Kho Concept Facebook – {poolLabel} ({concepts.length} concept)</b>
           <span className={'fb-status-pill' + (fbStatus?.loggedIn ? ' ok' : '')}>
             {fbStatus?.loggedIn
               ? '🟢 Chrome FB đã đăng nhập'
@@ -464,36 +572,78 @@ export default function FbConceptPanel({
                 ? '🟠 Chrome FB chưa đăng nhập'
                 : '⚪ Chrome FB (mở ngầm khi cần)'}
           </span>
-          <span className={'fb-status-pill' + (gemStatus?.profileExists ? ' ok' : '')} title="Playwright chạy ngầm https://gemini.google.com/app chọn Model Neon">
-            {gemStatus?.profileExists ? '🟢 Gemini Neon (đã có hồ sơ)' : '⚪ Gemini Neon (chưa đăng nhập)'}
-          </span>
+          {isManualChatgpt ? (
+            <span className="fb-status-pill ok" title="Dùng ChatGPT trên Chrome cá nhân của bạn — không mở Playwright/CDP nên không bị Cloudflare chặn">
+              🟢 Chế độ ChatGPT cá nhân (0% Cloudflare)
+            </span>
+          ) : isChatgpt ? (
+            <span className={'fb-status-pill' + (cgptStatus?.profileExists ? ' ok' : '')} title="Playwright Chrome riêng data/chatgpt-chrome (port 9337, không headless)">
+              {cgptStatus?.profileExists ? '🟢 ChatGPT 6.3 Astra (đã có hồ sơ)' : '⚪ ChatGPT (chưa đăng nhập)'}
+            </span>
+          ) : (
+            <span className={'fb-status-pill' + (gemStatus?.profileExists ? ' ok' : '')} title="Playwright chạy ngầm https://gemini.google.com/app chọn Model Neon">
+              {gemStatus?.profileExists ? '🟢 Gemini Neon (đã có hồ sơ)' : '⚪ Gemini Neon (chưa đăng nhập)'}
+            </span>
+          )}
         </div>
         <div className="row gap-xs" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-          <label className="row small" style={{ gap: 4, alignItems: 'center' }} title="Chọn model trên Gemini Web">
-            <span className="muted">Model:</span>
-            <select className="small" style={{ padding: '4px 6px' }} value={modelName} onChange={(e) => changeModelName(e.target.value)}>
-              <option value="Neon">Neon</option>
-              <option value="Heli">Heli (Nhanh)</option>
-            </select>
-          </label>
-          {modelName === 'Neon' && (
-            <label className="row small" style={{ gap: 4, alignItems: 'center' }} title="Mức độ tư duy của Model Neon khi phân tích góc máy, ánh sáng & tư thế">
-              <span className="muted">Tư duy:</span>
-              <select className="small" style={{ padding: '4px 6px' }} value={thinkingLevel} onChange={(e) => changeThinkingLevel(e.target.value)}>
-                <option value="Trung bình">Trung bình (Nhanh · Khuyên dùng)</option>
-                <option value="Thấp">Thấp (Siêu nhanh)</option>
-                <option value="Cao">Cao (Chuyên sâu · Lâu hơn)</option>
+          {!isManualChatgpt && (
+            <label className="row small" style={{ gap: 4, alignItems: 'center' }} title={isChatgpt ? 'Chọn model trên ChatGPT Web' : 'Chọn model trên Gemini Web'}>
+              <span className="muted">Model:</span>
+              <select className="small" style={{ padding: '4px 6px' }} value={modelName} onChange={(e) => changeModelName(e.target.value)}>
+                {isChatgpt ? (
+                  <>
+                    <option value="6.3 Astra">6.3 Astra</option>
+                    <option value="GPT-5">GPT-5</option>
+                    <option value="GPT-4o">GPT-4o</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="Neon">Neon</option>
+                    <option value="Heli">Heli (Nhanh)</option>
+                  </>
+                )}
               </select>
             </label>
           )}
-          <button type="button" className="small-btn" disabled={busy} onClick={openGeminiLogin} title="Mở Chrome https://gemini.google.com/app (profile riêng data/gemini-chrome) để đăng nhập Google 1 lần dùng Model Neon">
-            🧠 Mở Chrome Gemini (Neon)
-          </button>
+          {!isManualChatgpt && (isChatgpt || modelName === 'Neon') && (
+            <label className="row small" style={{ gap: 4, alignItems: 'center' }} title={isChatgpt ? 'Mức suy luận của ChatGPT' : 'Mức độ tư duy của Model Neon khi phân tích góc máy, ánh sáng & tư thế'}>
+              <span className="muted">{isChatgpt ? 'Effort:' : 'Tư duy:'}</span>
+              <select className="small" style={{ padding: '4px 6px' }} value={thinkingLevel} onChange={(e) => changeThinkingLevel(e.target.value)}>
+                {isChatgpt ? (
+                  <>
+                    <option value="Medium">Medium (Khuyên dùng)</option>
+                    <option value="Low">Low (Nhanh)</option>
+                    <option value="High">High (Kỹ)</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="Trung bình">Trung bình (Nhanh · Khuyên dùng)</option>
+                    <option value="Thấp">Thấp (Siêu nhanh)</option>
+                    <option value="Cao">Cao (Chuyên sâu · Lâu hơn)</option>
+                  </>
+                )}
+              </select>
+            </label>
+          )}
+          {isManualChatgpt ? (
+            <button type="button" className="small-btn" onClick={() => window.open('https://chatgpt.com/', '_blank', 'noopener,noreferrer')} title="Mở https://chatgpt.com/ trên trình duyệt cá nhân của bạn (không bị Cloudflare chặn)">
+              🌐 Mở ChatGPT (Chrome của bạn) ↗
+            </button>
+          ) : isChatgpt ? (
+            <button type="button" className="small-btn" disabled={busy} onClick={openChatgptLogin} title="Mở Chrome https://chatgpt.com/ (profile riêng data/chatgpt-chrome, port 9337) để đăng nhập ChatGPT 1 lần">
+              🧠 Mở Chrome ChatGPT đăng nhập
+            </button>
+          ) : (
+            <button type="button" className="small-btn" disabled={busy} onClick={openGeminiLogin} title="Mở Chrome https://gemini.google.com/app (profile riêng data/gemini-chrome) để đăng nhập Google 1 lần dùng Model Neon">
+              🧠 Mở Chrome Gemini (Neon)
+            </button>
+          )}
           <button type="button" className="small-btn" disabled={busy} onClick={openFbLogin} title="Mở cửa sổ Chrome Facebook (profile riêng data/fb-chrome) để đăng nhập 1 lần lấy đủ ảnh Full-HD">
             🔑 Mở Chrome FB đăng nhập
           </button>
           <button type="button" className={'small-btn primary'} onClick={() => setShowImporter((v) => !v)}>
-            {showImporter ? '✕ Đóng khung nạp link' : `➕ Nạp link Facebook (${isFemale ? 'Nữ' : 'Nam'})`}
+            {showImporter ? '✕ Đóng khung nạp link' : `➕ Nạp link Facebook (${poolLabel})`}
           </button>
         </div>
       </div>
@@ -503,7 +653,7 @@ export default function FbConceptPanel({
       {(showImporter || concepts.length === 0) && (
         <div className="fb-importer stack">
           <div className="small">
-            Dán <b>1 hoặc nhiều đường dẫn bài viết Facebook</b> (mỗi dòng 1 link, dạng <code>https://www.facebook.com/share/p/...</code> hoặc lệnh <code>/fb {isFemale ? 'nu' : 'nam'} &lt;link...&gt;</code>) để lưu vĩnh viễn vào <b>Kho Concept {isFemale ? 'Nữ' : 'Nam'}</b>:
+            Dán <b>1 hoặc nhiều đường dẫn bài viết Facebook</b> (mỗi dòng 1 link, dạng <code>https://www.facebook.com/share/p/...</code> hoặc lệnh <code>/fb {isBikini ? 'bikini' : (isFemale ? 'nu' : 'nam')} &lt;link...&gt;</code>) để lưu vĩnh viễn vào <b>Kho Concept {poolLabel}</b>:
           </div>
           <textarea
             rows={3}
@@ -513,12 +663,29 @@ export default function FbConceptPanel({
           />
           <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
             <small className="muted">
-              Hệ thống tự tải trọn bộ ảnh Full-HD về máy &amp; dùng Playwright <b>Gemini Web · Model Neon (Tư duy {thinkingLevel})</b> phân tích chuyên sâu 4 lớp (góc máy, ánh sáng, giải phẫu tư thế, bối cảnh).
+              {isManualChatgpt
+                ? <>Hệ thống tải trọn bộ ảnh FB về máy trong vài giây, sau đó mở sẵn thư mục ảnh &amp; prompt an toàn để bạn dán sang <b>ChatGPT trên Chrome cá nhân</b> (0% Cloudflare) rồi dán JSON trả về.</>
+                : isChatgpt
+                ? <>Hệ thống tự tải ảnh Full-HD &amp; dùng Playwright <b>ChatGPT Web · {modelName} ({thinkingLevel})</b> phân tích 6 lớp theo ngôn từ catalog thời trang mùa hè an toàn (giữ nguyên vóc dáng &amp; tránh từ nhạy cảm).</>
+                : <>Hệ thống tự tải trọn bộ ảnh Full-HD về máy &amp; dùng Playwright <b>Gemini Web · Model Neon (Tư duy {thinkingLevel})</b> phân tích chuyên sâu 4 lớp (góc máy, ánh sáng, giải phẫu tư thế, bối cảnh).</>}
             </small>
             <button type="button" className="primary" disabled={busy || !importText.trim()} onClick={() => doImport(false)}>
-              {busy ? '⏳ Đang bóc ảnh & phân tích Neon…' : `📥 Bóc tách vào Kho ${isFemale ? 'Nữ' : 'Nam'}`}
+              {busy ? `⏳ Đang bóc ảnh${isManualChatgpt ? '' : ` & phân tích ${isChatgpt ? 'ChatGPT' : 'Neon'}`}…` : `📥 Bóc tách vào Kho ${poolLabel}`}
             </button>
           </div>
+          {needChatgptMsg && (
+            <div className="fb-login-alert stack">
+              <div className="small"><b>🧠 Cần đăng nhập / xác minh trên Chrome ChatGPT (<code>https://chatgpt.com/</code>):</b> {needChatgptMsg}</div>
+              <div className="row gap-xs" style={{ flexWrap: 'wrap' }}>
+                <button type="button" className="small-btn primary" disabled={busy} onClick={() => doImport(false)}>
+                  🔄 Đã xong — Phân tích lại ngay
+                </button>
+                <button type="button" className="small-btn" disabled={busy} onClick={openChatgptLogin}>
+                  🪟 Hiện lại cửa sổ Chrome ChatGPT
+                </button>
+              </div>
+            </div>
+          )}
           {needGeminiMsg && (
             <div className="fb-login-alert stack">
               <div className="small"><b>🧠 Cần đăng nhập Google trên Chrome Gemini (<code>https://gemini.google.com/app</code>):</b> {needGeminiMsg}</div>
@@ -628,6 +795,8 @@ export default function FbConceptPanel({
                     <div className="row gap-xs small" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
                       <span className="badge small">{SCENE_LABELS[c.sceneTag] || SCENE_LABELS.other}</span>
                       <span className="badge blue small">📸 {c.selectedCount}/{c.totalPhotos} ảnh</span>
+                      {c.analysisEngine === 'chatgpt-manual:pending' && <span className="badge small" title="Bấm Xem & Chọn ảnh để copy prompt và dán JSON từ ChatGPT cá nhân">⏳ Chưa dán JSON ChatGPT</span>}
+                      {c.analysisEngine?.toLowerCase().includes('chatgpt') && c.analysisEngine !== 'chatgpt-manual:pending' && <span className="badge purple small" title={`Phân tích 6 lớp an toàn bằng ${c.analysisEngine}`}>✨ ChatGPT 6.3 Astra</span>}
                       {c.analysisEngine?.toLowerCase().includes('neon') && <span className="badge purple small" title={`Phân tích 4 lớp bằng ${c.analysisEngine}`}>✨ Neon</span>}
                       {c.allCleaned && <span className="badge ok small">✨ Nền sạch sẵn</span>}
                       <span className="muted small">{c.usedCount > 0 ? `Đã dùng ${c.usedCount} lần` : '🆕 Mới'}</span>
@@ -661,9 +830,24 @@ export default function FbConceptPanel({
                         <button type="button" className="small-btn" onClick={(e) => { e.stopPropagation(); setDetailId(c.id); }}>
                           👁 Xem &amp; Chọn ảnh
                         </button>
-                        <button type="button" className="small-btn" onClick={(e) => moveGender(e, c)} title={`Chuyển Concept này sang Kho ${isFemale ? 'Nam' : 'Nữ'}`}>
-                          ↔ {isFemale ? 'Nam' : 'Nữ'}
-                        </button>
+                        {isBikini ? (
+                          <button type="button" className="small-btn" onClick={(e) => moveGender(e, c, 'female')} title="Chuyển Concept này sang Kho Nữ">
+                            ↔ Nữ
+                          </button>
+                        ) : isFemale ? (
+                          <>
+                            <button type="button" className="small-btn" onClick={(e) => moveGender(e, c, 'bikini')} title="Chuyển Concept này sang Kho Bikini">
+                              ↔ Bikini
+                            </button>
+                            <button type="button" className="small-btn" onClick={(e) => moveGender(e, c, 'male')} title="Chuyển Concept này sang Kho Nam">
+                              ↔ Nam
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" className="small-btn" onClick={(e) => moveGender(e, c, 'female')} title="Chuyển Concept này sang Kho Nữ">
+                            ↔ Nữ
+                          </button>
+                        )}
                         <button type="button" className="small-btn" onClick={(e) => removeConcept(e, c)} title="Xoá khỏi Kho">
                           🗑
                         </button>
@@ -688,29 +872,32 @@ export default function FbConceptPanel({
               👁 Tuỳ chỉnh ảnh trong Concept ({selectedConcept.selectedCount}/{selectedConcept.totalPhotos})
             </button>
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <span className="small"><b>Cách ghép trang phục:</b></span>
-            <button
-              type="button"
-              className={'small-btn' + (outfitMode === 'single' ? ' primary' : '')}
-              onClick={() => setOutfitMode('single')}
-            >
-              👗 1 Bộ đồ chụp trọn {selectedConcept.selectedCount} dáng của Concept FB
-            </button>
-            <button
-              type="button"
-              className={'small-btn' + (outfitMode === 'multi' ? ' primary' : '')}
-              onClick={() => setOutfitMode('multi')}
-            >
-              🛍️ Nhiều bộ đồ (ghép lần lượt theo từng ảnh)
-            </button>
-          </div>
+          {!isBikini && (
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="small"><b>Cách ghép trang phục:</b></span>
+              <button
+                type="button"
+                className={'small-btn' + (outfitMode === 'single' ? ' primary' : '')}
+                onClick={() => setOutfitMode('single')}
+              >
+                👗 1 Bộ đồ chụp trọn {selectedConcept.selectedCount} dáng của Concept FB
+              </button>
+              <button
+                type="button"
+                className={'small-btn' + (outfitMode === 'multi' ? ' primary' : '')}
+                onClick={() => setOutfitMode('multi')}
+              >
+                🛍️ Nhiều bộ đồ (ghép lần lượt theo từng ảnh)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {detailConcept && (
         <ConceptDetailModal
           concept={detailConcept}
+          analyzer={isManualChatgpt ? 'chatgpt-manual' : (isChatgpt ? 'chatgpt' : 'gemini')}
           modelName={modelName}
           onChangeModelName={changeModelName}
           thinkingLevel={thinkingLevel}
@@ -719,6 +906,8 @@ export default function FbConceptPanel({
           onApply={selectConcept}
           onNeedGeminiLogin={(msg) => setNeedGeminiMsg(msg)}
           onOpenGeminiLogin={openGeminiLogin}
+          onNeedChatgptLogin={(msg) => setNeedChatgptMsg(msg)}
+          onOpenChatgptLogin={openChatgptLogin}
           refresh={refresh}
         />
       )}

@@ -559,7 +559,7 @@ function makeCtx(run, wf) {
     waitAll(jobs) {
       if (jobs.every((j) => j.status === 'done')) return 'done';
       const failed = jobs.filter((j) => j.status === 'failed');
-      const active = jobs.some((j) => j.status === 'running' || j.status === 'queued');
+      const active = jobs.some((j) => j.status === 'running' || j.status === 'queued' || j.status === 'waiting_manual');
       if (failed.length && !active) throw this.jobError(failed[0]);
       return 'waiting';
     },
@@ -721,7 +721,7 @@ export function viewRun(run) {
     resumeLabel: wf?.resumeLabel || null, // chữ trên nút Tiếp tục khi đang dừng chờ duyệt
     frameUrl: mediaUrl(run.stages.frame?.path),
     backgroundUrl: bgAsset ? mediaUrl(bgAsset.path) : null,
-    background: brief(byKey('background:bg')) || brief(byKey('background:bg:0')) || null, // job sinh ảnh bối cảnh (1 nền hoặc nền #1)
+    background: brief(byKey('background:cgpt:0')) || brief(byKey('background:bg')) || brief(byKey('background:bg:0')) || null, // job sinh ảnh bối cảnh (ưu tiên fallback ChatGPT nếu có)
     // Danh sách tất cả bối cảnh sạch khi quy trình xoay vòng nhiều bối cảnh (gồm cả job vừa làm sạch lẫn ảnh sạch tái sử dụng)
     backgrounds: (() => {
       const bgStage = run.stages.background || {};
@@ -730,19 +730,22 @@ export function viewRun(run) {
         : (bgStage.assetId ? [bgStage.assetId] : []);
       const reusedFlags = Array.isArray(bgStage.reused) ? bgStage.reused : [];
       const jobEntries = Object.entries(active)
-        .filter(([k]) => k === 'background:bg' || k.startsWith('background:bg:'))
+        .filter(([k]) => k === 'background:bg' || k.startsWith('background:bg:') || k.startsWith('background:cgpt:'))
         .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
 
       // Nếu có danh sách reused / assetIds theo chỉ mục -> gộp theo đúng thứ tự bối cảnh
       const rawBgList = Array.isArray(run.inputs?.backgrounds) && run.inputs.backgrounds.length
         ? run.inputs.backgrounds
         : (run.inputs?.background ? [run.inputs.background] : []);
-      const count = Math.max(assetIds.length, jobEntries.length, reusedFlags.length);
-      if (count > 0 && reusedFlags.some(Boolean)) {
+      const hasCgptFallback = jobEntries.some(([k]) => k.startsWith('background:cgpt:'));
+      const count = Math.max(assetIds.length, rawBgList.length, reusedFlags.length, jobEntries.length);
+      if (count > 0 && (reusedFlags.some(Boolean) || hasCgptFallback)) {
         const items = [];
         for (let idx = 0; idx < count; idx++) {
-          const key = rawBgList.length <= 1 && idx === 0 ? 'background:bg' : `background:bg:${idx}`;
-          const j = active[key] || (idx === 0 ? active['background:bg'] : null);
+          const cgptKey = `background:cgpt:${idx}`;
+          const flowKey = rawBgList.length <= 1 && idx === 0 ? 'background:bg' : `background:bg:${idx}`;
+          const j = active[cgptKey] || active[flowKey] || (idx === 0 ? active['background:bg'] : null);
+          const key = active[cgptKey] ? cgptKey : flowKey;
           const a = assetIds[idx] ? db.assets.find((x) => x.id === assetIds[idx]) : null;
           if (j) {
             items.push({ key, index: idx + 1, reused: false, assetId: a?.id || null, name: a?.name || j.videoLabel, ...brief(j) });

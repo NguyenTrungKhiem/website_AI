@@ -45,6 +45,7 @@ function resolveRunFolderLabel(run) {
     'anh-model-nam': 'Anh-Model-Nam',
     'fb-concept-nu': 'FB-Concept-Nu',
     'fb-concept-nam': 'FB-Concept-Nam',
+    'bikini-concept': 'Bikini-Concept',
     'anh-ngoai-nu': 'Anh-Ngoai-Nu',
     'anh-ngoai-nam': 'Anh-Ngoai-Nam',
   };

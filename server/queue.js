@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { db, save, DIRS, newId } from './db.js';
 import { buildMotionPrompt, buildBackgroundPrompt, fillTemplate } from './prompts.js';
 import * as flow from './flow.js';
+import * as chatgptWeb from './chatgptWeb.js';
 import { thumbnail, imageThumb } from './ffmpeg.js';
 import { cleanGeminiWatermarkImage } from './geminiWatermark.js';
 
@@ -37,6 +38,7 @@ export function createJob({
   type, batchId, videoPath, videoLabel, prompt = '', rawPrompt, assets = {}, parentJobId, sourceRange,
   template, imagePaths, runId, stage, meta,
 }) {
+  const isManualChatgpt = engineName() !== 'mock' && meta?.imageEngine === 'chatgpt-manual';
   const job = {
     id: newId(),
     type,
@@ -53,7 +55,7 @@ export function createJob({
     meta: meta || null, // thông tin thêm, vd. { cleanOf: assetId, kind } cho job tạo ảnh sản phẩm sạch
     prompt,
     rawPrompt: !!rawPrompt,
-    status: 'queued',
+    status: isManualChatgpt ? 'waiting_manual' : 'queued',
     error: null,
     attempts: [],
     outputPath: null,
@@ -62,7 +64,7 @@ export function createJob({
   };
   db.jobs.unshift(job);
   save();
-  pump();
+  if (!isManualChatgpt) pump();
   return job;
 }
 
@@ -108,6 +110,12 @@ export function retryJob(job, { prompt } = {}) {
   if (job.status === 'running' || job.status === 'queued') return job;
   if (job.type === 'import') throw new Error('Video nhập từ máy không tạo lại được — nhập file khác nếu cần.');
   if (typeof prompt === 'string') job.prompt = prompt;
+  if (engineName() !== 'mock' && job.meta?.imageEngine === 'chatgpt-manual') {
+    job.status = 'waiting_manual';
+    job.error = null;
+    save();
+    return job;
+  }
   job.status = 'queued';
   job.error = null;
   save();
@@ -184,15 +192,64 @@ export async function applyFlowVideoToJob(job) {
   return job;
 }
 
+export async function applyChatgptImageToJob(job) {
+  if (running.has(job.id)) running.delete(job.id);
+  cancelledJobs.delete(job.id);
+
+  const attemptN = Math.max(0, ...job.attempts.map((a) => a.n)) + 1;
+  const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attemptN}.png`);
+  let src = null;
+  const res = await chatgptWeb.downloadLatestFromChatgpt(outputFile, (s) => { src = s; });
+  const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
+  await imageThumb(outputFile, thumb).catch(() => {});
+
+  const attempt = {
+    n: attemptN,
+    prompt: job.prompt || '',
+    finalPrompt: job.prompt || '',
+    engine: 'chatgpt-import',
+    status: 'done',
+    startedAt: Date.now(),
+    finishedAt: Date.now(),
+    outputPath: outputFile,
+    thumbPath: thumb,
+    flowSrc: src,
+    note: `Lấy trực tiếp từ ChatGPT: ${res.title || 'ảnh mới nhất'}`,
+  };
+  job.attempts.push(attempt);
+  job.status = 'done';
+  job.error = null;
+  job.outputPath = outputFile;
+  job.thumbPath = thumb;
+  save();
+  pump();
+  for (const h of settledHooks) Promise.resolve().then(() => h(job)).catch((err) => console.error(err));
+  return job;
+}
+
 export function engineName() {
   return db.settings.engine === 'mock' ? 'mock' : 'flow';
 }
 
+function jobEngineBucket(job) {
+  return job?.meta?.imageEngine === 'chatgpt' ? 'chatgpt' : 'flow';
+}
+
 export function pump() {
-  // Flow chỉ có 1 cửa sổ trình duyệt -> chạy lần lượt từng video
+  // Mỗi trình duyệt (Google Flow & ChatGPT Web) chạy tuần tự 1 job riêng, không chặn lẫn nhau.
+  const isMock = engineName() === 'mock';
+  const activeBuckets = new Set();
+  for (const jid of running) {
+    const j = db.jobs.find((x) => x.id === jid);
+    if (j) activeBuckets.add(jobEngineBucket(j));
+  }
   for (const job of db.jobs.slice().reverse()) {
-    if (running.size >= 1) break;
-    if (job.status === 'queued' && !running.has(job.id)) run(job);
+    if (job.status !== 'queued' || running.has(job.id)) continue;
+    if (!isMock && job.meta?.imageEngine === 'chatgpt-manual') continue;
+    const bucket = jobEngineBucket(job);
+    if (activeBuckets.has(bucket)) continue;
+    activeBuckets.add(bucket);
+    run(job);
   }
 }
 
@@ -240,18 +297,19 @@ async function run(job) {
   job.status = 'running';
   const engine = engineName();
   const { images, prompt: finalPrompt, flowRefs } = prepare(job);
+  const isImage = job.type === 'image';
+  const isChatgptJob = isImage && job.meta?.imageEngine === 'chatgpt';
   const attempt = {
     n: Math.max(0, ...job.attempts.map((a) => a.n)) + 1, // không dùng length vì có thể đã xoá bớt lần tạo
     prompt: job.prompt,
     finalPrompt,
-    engine,
+    engine: engine === 'mock' ? 'mock' : (isChatgptJob ? 'chatgpt' : engine),
     status: 'running',
     startedAt: Date.now(),
   };
   job.attempts.push(attempt);
   save();
 
-  const isImage = job.type === 'image';
   const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attempt.n}.${isImage ? 'png' : 'mp4'}`);
   // Tiến trình từng bước (Flow) hiển thị trên thẻ video
   const log = (msg) => { attempt.progress = msg; save(); };
@@ -289,7 +347,19 @@ async function run(job) {
     let result;
     const prev = job.attempts.filter((a) => a !== attempt).at(-1);
     if (engine === 'mock') result = await mockGenerate(input, isImage);
-    else if (prev?.flowSrc && !prev.outputPath && job.prompt === prev.prompt) {
+    else if (isChatgptJob) {
+      result = await chatgptWeb.generateChatgptImage({
+        images,
+        prompt: finalPrompt,
+        outputFile,
+        modelName: job.meta?.chatgptModel || '6.3 Astra',
+        thinkingLevel: job.meta?.chatgptEffort || 'Medium',
+        url: db.settings.chatgptWebUrl || chatgptWeb.DEFAULT_CHATGPT_WEB_URL,
+        log,
+        onResult,
+        isCancelled,
+      });
+    } else if (prev?.flowSrc && !prev.outputPath && job.prompt === prev.prompt) {
       // Lần trước Flow đã tạo xong nhưng tải về lỗi -> lấy lại kết quả đó (không tốn credit)
       log('Lấy lại video đã tạo trên Flow ở lần trước (không tạo mới)');
       try {
@@ -302,7 +372,8 @@ async function run(job) {
       }
     } else result = isImage ? await flow.generateImage(input) : await flow.generateVideo(input);
 
-    if (isImage && engine !== 'mock') await maybeCleanGeminiImage(outputFile, log);
+    // Chỉ xoá ngôi sao Gemini cho ảnh từ Google Flow — KHÔNG chạy trên ảnh ChatGPT
+    if (isImage && engine !== 'mock' && !isChatgptJob) await maybeCleanGeminiImage(outputFile, log);
     const thumb = outputFile.replace(/\.(mp4|png)$/, '.jpg');
     await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});
     Object.assign(attempt, { status: 'done', outputPath: outputFile, thumbPath: thumb, interactionId: result.id, note: result.text });
@@ -405,7 +476,7 @@ export function buildManualFlowPrompt(rawPrompt, images = [], flowRefs = {}) {
     return `image ${idx + 1} = ${shortName}`;
   });
 
-  if (imageLabels.length > 0 && !/^Reference images attached in exact order:/i.test(clean)) {
+  if (imageLabels.length > 0 && !/^(Reference images attached in exact order:|I have a\b|Inputs in exact order:)/i.test(clean)) {
     clean = `Reference images attached in exact order: ${imageLabels.join('; ')}.\n\n${clean}`;
   }
   return clean;
@@ -543,7 +614,8 @@ export async function applyManualFileToJob(job, filePath, { note, source = 'manu
   const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attemptN}${validExt}`);
   fs.mkdirSync(DIRS.outputs, { recursive: true });
   fs.copyFileSync(filePath, outputFile);
-  if (isImage) await maybeCleanGeminiImage(outputFile);
+  const isChatgptEngine = job.meta?.imageEngine === 'chatgpt' || job.meta?.imageEngine === 'chatgpt-manual';
+  if (isImage && !isChatgptEngine) await maybeCleanGeminiImage(outputFile);
 
   const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
   await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});

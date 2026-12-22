@@ -38,7 +38,7 @@ export const api = {
     return req('POST', '/api/assets', f);
   },
   deleteAsset: (id) => req('DELETE', `/api/assets/${id}`),
-  cleanAsset: (id, prompt) => req('POST', `/api/assets/${id}/clean`, { prompt }),
+  cleanAsset: (id, prompt, opts = {}) => req('POST', `/api/assets/${id}/clean`, { prompt, ...opts }),
   cleanFromFlow: (id) => req('POST', `/api/assets/${id}/clean-from-flow`),
   copyAsset: (id, kind) => req('POST', `/api/assets/${id}/copy`, { kind }),
   fetchProduct: (url, opts = {}) => req('POST', '/api/product/fetch', { url, ...opts }),
@@ -56,6 +56,7 @@ export const api = {
   retry: (id, prompt) => req('POST', `/api/jobs/${id}/retry`, { prompt }),
   cancelJob: (id, reason) => req('POST', `/api/jobs/${id}/cancel`, reason ? { reason } : {}),
   importFlowJob: (id) => req('POST', `/api/jobs/${id}/import-flow`),
+  importChatgptJob: (id) => req('POST', `/api/jobs/${id}/from-chatgpt`),
   selectAttempt: (id, n) => req('POST', `/api/jobs/${id}/select`, { n }),
   deleteJob: (id) => req('DELETE', `/api/jobs/${id}`),
   deleteAttempt: (id, n) => req('DELETE', `/api/jobs/${id}/attempts/${n}`),
@@ -189,6 +190,8 @@ export const api = {
   importFbConcepts: (body) => req('POST', '/api/fb-concepts/import', body),
   updateFbConcept: (id, patch) => req('PATCH', `/api/fb-concepts/${id}`, patch),
   reanalyzeFbConcept: (id, body = {}) => req('POST', `/api/fb-concepts/${id}/reanalyze`, body),
+  prepareManualConceptAnalysis: (id) => req('POST', `/api/fb-concepts/${id}/prepare-manual-analysis`, {}),
+  applyManualConceptAnalysis: (id, rawText) => req('POST', `/api/fb-concepts/${id}/apply-manual-analysis`, { rawText }),
   deleteFbConcept: (id) => req('DELETE', `/api/fb-concepts/${id}`),
   analyzeFashionGarment: (body) => req('POST', '/api/fashion/analyze-and-prompt', body),
   // Tự động chọn KOL + Xoay vòng bối cảnh + Gom sản phẩm bán chạy từ Shop Shopee
@@ -209,6 +212,10 @@ export const api = {
   // Nhạc Suno + Playwright Gemini Web (chạy ngầm, bung cửa sổ khi lỗi)
   geminiWebStatus: () => req('GET', '/api/gemini-web/status'),
   openGeminiWeb: (url) => req('POST', '/api/gemini-web/open', url ? { url } : {}),
+  // Playwright ChatGPT Web (profile riêng data/chatgpt-chrome, port 9337)
+  chatgptWebStatus: () => req('GET', '/api/chatgpt-web/status'),
+  openChatgptWeb: (url) => req('POST', '/api/chatgpt-web/open', url ? { url } : {}),
+  closeChatgptWeb: () => req('POST', '/api/chatgpt-web/close', {}),
   analyzeSunoAudio: (body) => req('POST', '/api/workflows/nhac-suno/analyze-audio', body),
   rebuildSunoPrompt: (body) => req('POST', '/api/workflows/nhac-suno/rebuild-prompt', body),
 

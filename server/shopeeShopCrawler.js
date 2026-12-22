@@ -231,8 +231,8 @@ export function parseShopIdentifier(urlStr) {
   }
 }
 
-const VALID_SHOP_WORKFLOWS = new Set(['anh-model', 'anh-model-nam', 'fb-concept-nu', 'fb-concept-nam']);
-const isFbConceptWorkflow = (wfId) => wfId === 'fb-concept-nu' || wfId === 'fb-concept-nam';
+const VALID_SHOP_WORKFLOWS = new Set(['anh-model', 'anh-model-nam', 'fb-concept-nu', 'fb-concept-nam', 'bikini-concept']);
+const isFbConceptWorkflow = (wfId) => wfId === 'fb-concept-nu' || wfId === 'fb-concept-nam' || wfId === 'bikini-concept';
 
 function resolveTargetWorkflowId(reqWorkflowId, resolvedGender, fallbackWorkflowId = '') {
   const cand = VALID_SHOP_WORKFLOWS.has(reqWorkflowId)
@@ -240,6 +240,7 @@ function resolveTargetWorkflowId(reqWorkflowId, resolvedGender, fallbackWorkflow
     : VALID_SHOP_WORKFLOWS.has(fallbackWorkflowId)
       ? fallbackWorkflowId
       : '';
+  if (cand === 'bikini-concept') return 'bikini-concept';
   if (cand && cand.startsWith('fb-concept')) {
     return resolvedGender === 'male' ? 'fb-concept-nam' : 'fb-concept-nu';
   }
