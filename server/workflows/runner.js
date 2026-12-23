@@ -408,16 +408,16 @@ function syncRun(run) {
     }
   }
   // Ghép: các video nguồn phải đúng là kết quả hiện tại
+  const wf = WORKFLOWS[run.workflow];
   const mergeState = run.stages.merge;
   const merge = mergeState?.mergeId && db.merges.find((m) => m.id === mergeState.mergeId);
   if (merge) {
-    const finalKey = run.options.replaceBackground ? 'replace' : 'motion';
+    const finalKey = wf?.finalStageKey ? wf.finalStageKey(run) : (run.options.replaceBackground ? 'replace' : 'motion');
     const current = run.clipIds.map((cid) => get(`${finalKey}:${cid}`)?.outputPath || null);
     const same = merge.inputPaths && current.every((p, i) => p && p === merge.inputPaths[i]);
     if (!same) { run.stages.merge = { status: 'pending' }; stale = true; }
   }
   // Quy trình có luật phụ thuộc riêng (vd. Ảnh model mặc đồ: in lại mã khi mã / ảnh render đổi) tự đồng bộ thêm
-  const wf = WORKFLOWS[run.workflow];
   if (wf?.sync && wf.sync(run)) stale = true;
   if (stale) save();
   return stale;
@@ -769,6 +769,7 @@ export function viewRun(run) {
       return jobEntries.map(([k, j], idx) => ({ key: k, index: idx + 1, reused: false, ...brief(j) }));
     })(),
     turnaround: brief(byKey('turnaround:sheet')) || null, // Fashion V2V: job sinh ảnh vóc dáng 16:9
+    keyframe: brief(byKey('keyframe:first')) || null, // AI Dancing: job Ảnh Bước 2 khớp góc camera video
     jobIds: jobs.map((j) => j.id),
     exportFolder: wf?.noVideo
       ? {

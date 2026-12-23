@@ -998,9 +998,18 @@ async function configure(page, settings, kind = 'video', { hasVideo = false, ima
   const trigger = page.getByRole('button', { name: 'Settings trigger' });
   const radio = (name) => page.getByRole('radio', { name, exact: true });
   const family = page.getByRole('button', { name: 'Select model family' });
-  // Bảng cài đặt "đang mở" = thấy nút chọn model. Bảng có thể bị đóng giữa chừng (Flow vẽ lại, phím Escape, thao tác khác
-  // trên cùng trang) -> mở lại, thay vì chờ 30s rồi báo lỗi khó hiểu "waiting for … Select model family".
-  const panelOpen = (ms) => family.waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false);
+  const x1Radio = radio('x1');
+  // Bảng cài đặt "đang mở" = thấy nút chọn model HOẶC nút x1 (ở chế độ Video-to-Video có video gốc, Flow ẩn nút chọn model
+  // và chỉ hiện "Length based on ingredient · Xs" + x1..x4).
+  const panelOpen = async (ms) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      if (await family.isVisible().catch(() => false)) return true;
+      if (await x1Radio.isVisible().catch(() => false)) return true;
+      await sleep(150);
+    }
+    return false;
+  };
   const ensurePanel = async () => {
     if (await panelOpen(3000)) return;
     for (let i = 0; i < 3; i++) {
@@ -1166,16 +1175,19 @@ async function configure(page, settings, kind = 'video', { hasVideo = false, ima
     }
     await sleep(300);
     await pickAspectRatio(settings.aspectRatio === '16:9' ? '16:9' : '9:16');
+    const hasModelSelector = await family.isVisible().catch(() => false);
     const model = settings.flowVideoModel || 'Omni 1.1 Flash';
-    if (/veo 3\.1.*quality/i.test(model)) {
-      await pickFamily(/Veo 3\.1.*Quality/i);
-    } else if (/veo 3\.1.*fast/i.test(model)) {
-      await pickFamily(/Veo 3\.1.*Fast/i);
-    } else if (/veo 3\.1.*lite/i.test(model)) {
-      await pickFamily(/Veo 3\.1.*Lite/i);
-    }
     const omniVersion = /omni/i.test(model) || !/veo/i.test(model) ? model.match(/\d+\.\d+/)?.[0] || '1.1' : null; // 'Omni 1.2 Flash' -> 1.2
-    if (omniVersion) await pickOmni(omniVersion);
+    if (hasModelSelector || !hasVideo) {
+      if (/veo 3\.1.*quality/i.test(model)) {
+        await pickFamily(/Veo 3\.1.*Quality/i);
+      } else if (/veo 3\.1.*fast/i.test(model)) {
+        await pickFamily(/Veo 3\.1.*Fast/i);
+      } else if (/veo 3\.1.*lite/i.test(model)) {
+        await pickFamily(/Veo 3\.1.*Lite/i);
+      }
+      if (omniVersion) await pickOmni(omniVersion);
+    }
     const resRadio = page.getByRole('radio', { name: settings.flowResolution === '360p' ? /^360p/ : /^720p/ });
     await ensurePanel();
     if (await resRadio.isVisible().catch(() => false)) {
@@ -1227,11 +1239,14 @@ async function configure(page, settings, kind = 'video', { hasVideo = false, ima
       }
       return false;
     };
-    let hadDur = await setDur();
-    if (!hasVideo && hadDur && (await summaryDur()) !== wantSec) hadDur = await setDur(); // chỉnh lại 1 lần nếu Flow chưa nhận
+    let hadDur = false;
+    if (!hasVideo || hasModelSelector) {
+      hadDur = await setDur();
+      if (!hasVideo && hadDur && (await summaryDur()) !== wantSec) hadDur = await setDur(); // chỉnh lại 1 lần nếu Flow chưa nhận
+    }
     // Chọn độ phân giải / thời lượng có thể làm Flow tự đổi về model mặc định (vd. Omni 1.1) -> đọc lại model
     // thật sự đang chọn, sai thì chọn lại; vẫn sai thì dừng (không bấm tạo bằng model khác, tránh tốn credit)
-    if (omniVersion) {
+    if (omniVersion && (hasModelSelector || !hasVideo)) {
       await sleep(300);
       if (!isOmni(await familyText(), omniVersion)) {
         await pickOmni(omniVersion);
@@ -1268,7 +1283,9 @@ async function configure(page, settings, kind = 'video', { hasVideo = false, ima
   }
   // "Generating will use 60 credits": lấy đúng link số credit (trang còn link "Add AI credits" ở băng thông báo)
   const credits = (await page.getByRole('link', { name: /^\s*[\d.,]+\s*credits?\s*$/i }).first().innerText({ timeout: 3000 }).catch(() => '? credits')).trim();
-  const chosen = await familyText(); // model Flow thật sự đang chọn -> ghi vào thẻ video để kiểm tra
+  const chosen = (await family.isVisible().catch(() => false))
+    ? await familyText()
+    : (hasVideo ? 'Video-to-Video' : '');
   await page.keyboard.press('Escape');
   const parts = [credits, chosen];
   if (kind === 'image' && pickedImageQuality) parts.push(pickedImageQuality);
@@ -1277,7 +1294,11 @@ async function configure(page, settings, kind = 'video', { hasVideo = false, ima
     const summary = await page.getByRole('button', { name: 'Settings trigger' }).innerText().catch(() => '');
     const flowDur = summary.match(/(\d+(?:\.\d+)?)\s*s\b/i)?.[1];
     const want = settings.flowDuration || '10s';
-    if (flowDur) parts.push(parseFloat(flowDur) === parseFloat(want) ? `${flowDur}s` : `${flowDur}s (Cài đặt: ${want})`);
+    if (flowDur) {
+      parts.push(hasVideo
+        ? `${flowDur}s (theo video gốc)`
+        : (parseFloat(flowDur) === parseFloat(want) ? `${flowDur}s` : `${flowDur}s (Cài đặt: ${want})`));
+    }
   }
   return parts.filter(Boolean).join(' · ');
 }

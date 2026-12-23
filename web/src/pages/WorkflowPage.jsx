@@ -77,6 +77,15 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
     }
   }, [isLookbook, wf.id, autoSetup?.kol?.assetId, inputs.model, state.assets]);
 
+  // Xoá bản nháp cũ nếu ô model của Bikini Concept từng lưu nhầm kol-nu.png (kind !== 'bikini-model')
+  useEffect(() => {
+    if (wf.id !== 'bikini-concept' || !inputs?.model) return;
+    const asset = state.assets.find((a) => a.id === inputs.model);
+    if (asset && asset.kind !== 'bikini-model') {
+      setInputs((prev) => ({ ...(prev || {}), model: null }));
+    }
+  }, [wf.id, inputs?.model, state.assets]);
+
   // Tự động lưu nháp dữ liệu vào localStorage khi người dùng chọn/nhập
   useEffect(() => {
     try {
@@ -919,6 +928,7 @@ function ClipTable({ run: r, jobs, refresh }) {
   const [open, setOpen] = useState(true);
   const { busy, error, run } = useAction();
   const byId = useMemo(() => Object.fromEntries(jobs.map((j) => [j.id, j])), [jobs]);
+  const hasReplaceCol = r.clipRows.some((row) => row.replace) || r.stageList?.some((s) => s.id === 'replace' && !s.hidden && s.status !== 'skipped');
   const replaceWith = (clipId, files) =>
     run(async () => {
       await api.replaceRunClip(r.id, clipId, files);
@@ -938,8 +948,8 @@ function ClipTable({ run: r, jobs, refresh }) {
             <thead>
               <tr>
                 <th>Đoạn</th>
-                <th>Video motion (thay người + sản phẩm)</th>
-                {r.options.replaceBackground && <th>Đã thay bối cảnh</th>}
+                <th>{hasReplaceCol ? 'Video motion (thay người + sản phẩm)' : 'Video Motion Control'}</th>
+                {hasReplaceCol && <th>Đã thay bối cảnh</th>}
               </tr>
             </thead>
             <tbody>
@@ -964,7 +974,7 @@ function ClipTable({ run: r, jobs, refresh }) {
                         disabled={busy}
                         className="small-btn"
                         title="Lấy video mới nhất vừa render xong trên Google Flow gán cho đoạn này"
-                        onClick={() => act(async () => {
+                        onClick={() => run(async () => {
                           await api.importFlowRun(r.id, { clipId: row.clipId });
                           await refresh();
                         })}
@@ -974,13 +984,15 @@ function ClipTable({ run: r, jobs, refresh }) {
                     </div>
                   </td>
                   <td>{cell(row.motion)}</td>
-                  {r.options.replaceBackground && <td>{cell(row.replace)}</td>}
+                  {hasReplaceCol && <td>{cell(row.replace)}</td>}
                 </tr>
               ))}
             </tbody>
           </table>
           <small className="muted">
-            Thử lại hoặc chọn lần tạo khác ở cột trái → web dừng lại để bạn kiểm tra, bấm Tiếp tục mới thay bối cảnh lại cho đoạn đó và ghép lại. Đổi ở cột phải → chỉ ghép lại.
+            {hasReplaceCol
+              ? 'Thử lại hoặc chọn lần tạo khác ở cột trái → web dừng lại để bạn kiểm tra, bấm Tiếp tục mới thay bối cảnh lại cho đoạn đó và ghép lại. Đổi ở cột phải → chỉ ghép lại.'
+              : 'Thử lại hoặc chọn lần tạo khác → web tự đồng bộ đoạn kế tiếp (nếu bật khoá màu) và ghép lại.'}
           </small>
           {error && <div className="err">{error}</div>}
         </>
@@ -2307,6 +2319,7 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
   const [label, color] = RUN_STATUS[r.status] || [r.status, 'gray'];
   const bgJob = r.background && jobs.find((j) => j.id === r.background.id);
   const trJob = r.turnaround && jobs.find((j) => j.id === r.turnaround.id); // Fashion V2V: ảnh vóc dáng 16:9
+  const kfJob = r.keyframe && jobs.find((j) => j.id === r.keyframe.id); // AI Dancing: Ảnh Bước 2 khớp góc camera video
   // Đang dừng chờ kiểm tra ở bước nào (trước khi tạo video, hay sau khi thay nhân vật)
   const pausedBeforeMotion = r.status === 'paused' && r.stageList.some((s) => s.id === 'motion' && s.status !== 'done');
   const act = (fn) => run(async () => { await fn(); await refresh(); });
@@ -2347,9 +2360,16 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
         ))}
       </div>
 
-      {(r.frameUrl || bgJob || r.backgrounds?.length > 0 || trJob || r.backgroundUrl || r.merge?.url) && (
+      {(r.frameUrl || kfJob || bgJob || r.backgrounds?.length > 0 || trJob || r.backgroundUrl || r.merge?.url) && (
         <div className="row" style={{ flexWrap: 'wrap' }}>
           {r.frameUrl && <figure className="mini"><img src={r.frameUrl} alt="" /><figcaption>Khung hình gốc</figcaption></figure>}
+          {kfJob && (
+            <div className="stack bg-job">
+              <small className="muted">Ảnh Bước 2 – KOL mặc đồ khớp góc camera (0 credit)</small>
+              <JobCard compact job={kfJob} refresh={refresh} />
+              <small className="muted">Thử lại hoặc Sửa prompt (0 credit) tới khi ưng mặt, vóc dáng, đồ &amp; góc quay rồi mới bấm Tiếp tục.</small>
+            </div>
+          )}
           {trJob && (
             // Thẻ job ảnh vóc dáng 16:9: Thử lại / Sửa prompt / chọn lần tạo. Đổi ảnh → mọi đoạn tạo video lại.
             <div className="stack bg-job wide">
@@ -2358,7 +2378,12 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
               <small className="muted">Thử lại hoặc chọn lần tạo khác → kiểm tra lại, rồi mọi đoạn tạo video lại (≈20 credit/đoạn).</small>
             </div>
           )}
-          {r.anchorUrl && <figure className="mini"><img src={r.anchorUrl} alt="" /><figcaption>Mặt đã render (đoạn 1) làm mẫu cho đoạn sau</figcaption></figure>}
+          {r.anchorUrl && (
+            <figure className="mini">
+              <img src={r.anchorUrl} alt="" />
+              <figcaption>{r.workflow === 'dancing' ? 'Khung cuối Đoạn 1 (khoá màu & ánh sáng sang Đoạn 2)' : 'Mặt đã render (đoạn 1) làm mẫu cho đoạn sau'}</figcaption>
+            </figure>
+          )}
           {(r.backgrounds?.length > 1 || r.backgrounds?.some((b) => b.reused)) ? (
             r.backgrounds.map((bgItem) => {
               if (bgItem.reused) {
@@ -2458,6 +2483,79 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
       {r.stageList.filter((s) => s.note && !s.hidden).map((s) => (
         <small key={s.id} className="muted">ℹ {s.label}: {s.note}</small>
       ))}
+      {r.workflow === 'bikini-concept' && (() => {
+        const bikiniModelAsset = r.inputs?.model ? state.assets.find((a) => a.id === r.inputs.model) : null;
+        const isWrongModel = !bikiniModelAsset || bikiniModelAsset.kind !== 'bikini-model';
+        const bikiniModels = state.assets.filter((a) => a.kind === 'bikini-model' && !a.staging);
+        const swapModel = (payload) =>
+          act(async () => {
+            await api.setRunBikiniModel(r.id, payload);
+            await refresh();
+          });
+        return (
+          <div
+            className="row between"
+            style={{
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '8px 12px',
+              borderRadius: 10,
+              background: isWrongModel ? 'rgba(245, 158, 11, 0.14)' : 'rgba(236, 72, 153, 0.10)',
+              border: `1px solid ${isWrongModel ? 'rgba(245, 158, 11, 0.45)' : 'rgba(244, 114, 182, 0.4)'}`,
+              alignItems: 'center',
+            }}
+          >
+            <div className="row" style={{ gap: 10, alignItems: 'center', flex: '1 1 260px', minWidth: 0 }}>
+              {bikiniModelAsset?.url ? (
+                <img
+                  src={bikiniModelAsset.url}
+                  alt={bikiniModelAsset.name}
+                  style={{ width: 42, height: 56, objectFit: 'cover', borderRadius: 6, border: isWrongModel ? '2px solid #f59e0b' : '2px solid #f472b6', flexShrink: 0 }}
+                />
+              ) : (
+                <div className="muted small" style={{ width: 42, height: 56, borderRadius: 6, border: '1px dashed rgba(255,255,255,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>?</div>
+              )}
+              <div className="stack" style={{ gap: 2, minWidth: 0 }}>
+                <b className="small">
+                  {isWrongModel
+                    ? '⚠ Đợt chạy này đang dùng ảnh cũ (chưa phải ảnh KOL mặc Bikini)'
+                    : '👙 Ảnh #1 (KOL mặc sẵn Bikini) đang dùng:'}
+                </b>
+                <small className="muted ellipsis">
+                  {isWrongModel
+                    ? `Hiện tại: ${bikiniModelAsset?.name || 'chưa chọn'} — nạp ảnh KOL mặc Bikini của bạn để cập nhật ngay cho tất cả slide đang chờ (giữ nguyên bối cảnh đã sạch)!`
+                    : `${bikiniModelAsset.name} — bấm "Mở ảnh + Copy Prompt" bên dưới sẽ lấy đúng ảnh này làm Ảnh 01.`}
+                </small>
+              </div>
+            </div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <FileDrop accept="image/*" onFiles={(files) => files?.[0] && swapModel(files[0])}>
+                <button type="button" className="small-btn primary" disabled={busy}>
+                  📤 Tải / Đổi ảnh KOL mặc Bikini
+                </button>
+              </FileDrop>
+              <button type="button" className="small-btn" disabled={busy} onClick={() => swapModel({ fromDownloads: true })}>
+                📥 Lấy từ Downloads
+              </button>
+              {bikiniModels.length > 0 && (
+                <select
+                  className="small"
+                  style={{ padding: '4px 6px', maxWidth: 180 }}
+                  disabled={busy}
+                  value={bikiniModelAsset?.kind === 'bikini-model' ? bikiniModelAsset.id : ''}
+                  onChange={(e) => e.target.value && swapModel({ assetId: e.target.value })}
+                >
+                  <option value="">Chọn ảnh đã tải…</option>
+                  {bikiniModels.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {r.previews?.length > 0 && <PreviewGallery run={r} jobs={jobs} refresh={refresh} />}
 
       {r.error && <div className="err">{r.error}</div>}

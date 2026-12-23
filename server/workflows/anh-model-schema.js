@@ -38,7 +38,7 @@ export const BASE_RENDER_TEMPLATE_FEMALE = `Photorealistic full-body fashion pho
 
 Output ONE single photo of this woman (not a collage, not a sheet, not multiple views, not multiple people): she stands in the background scene wearing the exact outfit specified below.
 
-BODY & STATURE — preserve image 1 faithfully with taller lookbook presence: keep her exact natural body shape, curves and proportions as seen in image 1 (shoulder width, bust, waist, hips, belly, natural arm/leg thickness, hand and foot proportions, posture — do NOT make her overly skinny or reshape her body type). At the same time, render her with a slightly taller, graceful, upright fashion-model stature (~1.68–1.72m tall lookbook presence relative to doorways, walls and furniture in the background scene) so she never looks short or dwarfed in the frame.
+BODY & STATURE — STRICT 1:1 BODY-PROPORTION LOCK: preserve her exact natural body shape and hourglass proportions as seen in image 1 faithfully — keep her exact full bust volume, narrow defined waist, full rounded hips, natural thigh/arm/leg thickness, shoulder width, hand/foot proportions, and posture. Do NOT slim her down, flatten her bust or hips, narrow her waist-to-hip ratio, stretch her torso thinly, or reshape her into a generic skinny fashion model. Keep natural balanced height relative to doorways, walls, and furniture in the background scene while keeping 100% of her true body proportions from image 1.
 
 IDENTITY: her face must match image 1 exactly (face shape, eyes, eyebrows, nose, lips, skin tone, hairstyle and hair color). Same person, recognizable at a glance.
 

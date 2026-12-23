@@ -380,6 +380,9 @@ export default function FbConceptPanel({
     try { return localStorage.getItem(thinkStoreKey) || (isChatgpt ? 'Medium' : 'Trung bình'); } catch { return isChatgpt ? 'Medium' : 'Trung bình'; }
   });
   const [showImporter, setShowImporter] = useState(false);
+  const [showCgptExtGuide, setShowCgptExtGuide] = useState(false);
+  const [extCopied, setExtCopied] = useState(false);
+  const CGPT_EXT_PATH = 'd:\\work\\website_ai\\extensions\\chatgpt-helper';
   const [importText, setImportText] = useState('');
   const [needLoginMsg, setNeedLoginMsg] = useState('');
   const [needGeminiMsg, setNeedGeminiMsg] = useState('');
@@ -627,9 +630,19 @@ export default function FbConceptPanel({
             </label>
           )}
           {isManualChatgpt ? (
-            <button type="button" className="small-btn" onClick={() => window.open('https://chatgpt.com/', '_blank', 'noopener,noreferrer')} title="Mở https://chatgpt.com/ trên trình duyệt cá nhân của bạn (không bị Cloudflare chặn)">
-              🌐 Mở ChatGPT (Chrome của bạn) ↗
-            </button>
+            <>
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => setShowCgptExtGuide((v) => !v)}
+                title="Cài tiện ích Chrome tự gắn 2 ảnh, điền prompt và gửi ảnh kết quả từ ChatGPT cá nhân thẳng về Video Studio"
+              >
+                🧩 Cài tiện ích ChatGPT Helper (1 lần)
+              </button>
+              <button type="button" className="small-btn" onClick={() => window.open('https://chatgpt.com/', '_blank', 'noopener,noreferrer')} title="Mở https://chatgpt.com/ trên trình duyệt cá nhân của bạn (không bị Cloudflare chặn)">
+                🌐 Mở ChatGPT (Chrome của bạn) ↗
+              </button>
+            </>
           ) : isChatgpt ? (
             <button type="button" className="small-btn" disabled={busy} onClick={openChatgptLogin} title="Mở Chrome https://chatgpt.com/ (profile riêng data/chatgpt-chrome, port 9337) để đăng nhập ChatGPT 1 lần">
               🧠 Mở Chrome ChatGPT đăng nhập
@@ -649,6 +662,44 @@ export default function FbConceptPanel({
       </div>
 
       {importSuccess && <div className="ok small">{importSuccess}</div>}
+
+      {isManualChatgpt && showCgptExtGuide && (
+        <div
+          className="stack"
+          style={{
+            gap: 8,
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: 'rgba(99, 102, 241, 0.12)',
+            border: '1px solid rgba(129, 140, 248, 0.4)',
+          }}
+        >
+          <div className="row between" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            <b className="small">🧩 Hướng dẫn cài tiện ích Video Studio – ChatGPT Helper (1 lần duy nhất)</b>
+            <button type="button" className="small-btn" onClick={() => setShowCgptExtGuide(false)}>✕ Đóng</button>
+          </div>
+          <ol className="small" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
+            <li>Mở tab mới trên Chrome cá nhân vào địa chỉ <code>chrome://extensions</code> rồi bật công tắc <b>Developer mode (Chế độ cho nhà phát triển)</b> ở góc phải trên.</li>
+            <li>Bấm nút <b>Load unpacked (Tải tiện ích đã giải nén)</b> và chọn thư mục:
+              <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                <code style={{ padding: '3px 7px', borderRadius: 5, background: 'rgba(0,0,0,0.35)' }}>{CGPT_EXT_PATH}</code>
+                <button
+                  type="button"
+                  className="small-btn primary-outline"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(CGPT_EXT_PATH).catch(() => {});
+                    setExtCopied(true);
+                    setTimeout(() => setExtCopied(false), 2000);
+                  }}
+                >
+                  {extCopied ? '✓ Đã copy đường dẫn' : '📋 Copy đường dẫn'}
+                </button>
+              </div>
+            </li>
+            <li>Mở (hoặc F5 lại) tab <a href="https://chatgpt.com/" target="_blank" rel="noreferrer">https://chatgpt.com/</a> — góc phải trên sẽ hiện thanh <b>👙 Video Studio</b> để bấm <b>▶ Điền vào ChatGPT</b>, <b>📤 Gửi về Studio</b> hoặc <b>⚡ Chạy tự động tất cả N slide</b>!</li>
+          </ol>
+        </div>
+      )}
 
       {(showImporter || concepts.length === 0) && (
         <div className="fb-importer stack">

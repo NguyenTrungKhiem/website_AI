@@ -138,7 +138,7 @@ Please place this exact model (wearing the exact same outfit from image 1) into 
 {CROP_LOCK_HEADER}
 
 IDENTITY & OUTFIT CONSISTENCY:
-- Preserve the model's exact face identity, hairstyle, skin tone, and natural body proportions from image 1.
+- Preserve the model's exact face identity, hairstyle, skin tone, and 1:1 natural body proportions from image 1 (exact upper-torso fullness, narrow defined waist, full hip width, natural thigh fullness, and waist-to-hip ratio). Do NOT slim down, flatten, narrow, or reshape her body silhouette into a generic thin model — keep her exact body build from image 1 unchanged.
 - Preserve every color, print, strap, fabric sheen, and tailoring detail of the summer swimwear outfit she is already wearing in image 1.
 
 {EXPRESSION_BLOCK}

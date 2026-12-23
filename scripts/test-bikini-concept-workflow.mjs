@@ -77,7 +77,7 @@ const {
 const { parseFbCommandInput } = await import('../server/facebookPostScraper.js');
 const { upsertAnalyzedFbConcept, listFbConcepts, prepareManualConceptAnalysis, applyManualConceptAnalysis } = await import('../server/facebookConcepts.js');
 const { createRun, resumeRun, advanceAll } = await import('../server/workflows/runner.js');
-const { applyManualFileToJob } = await import('../server/queue.js');
+const { applyManualFileToJob, prepareManualInputsDir, updateRunBikiniModel } = await import('../server/queue.js');
 const { buildProductRows, buildWorkbook } = await import('../server/productExport.js');
 const { WORKFLOWS } = await import('../server/workflows/index.js');
 
@@ -487,17 +487,164 @@ console.log('▶ Test 4: Kiểm tra chế độ ChatGPT cá nhân (prepare/apply
     },
   });
 
+  assert.equal(WORKFLOWS['bikini-concept'].inputs[0].kind, 'bikini-model', 'Ô model phải tách riêng sang kind bikini-model');
+
   const renderKey = Object.keys(runManual.stages._jobs || {}).find((k) => k.startsWith('render:'));
   assert.ok(renderKey, 'Phải tạo thẳng job render ở chế độ bán tự động (bỏ qua tryon)');
   const renderJob = db.jobs.find((j) => j.id === runManual.stages._jobs[renderKey]);
   assert.equal(renderJob.status, 'waiting_manual', 'Job render phải ở trạng thái waiting_manual (không chạy Playwright)');
   assert.equal(runManual.status, 'running', 'Run phải giữ running/waiting khi chờ ảnh thủ công');
 
+  // Kiểm tra đổi ảnh KOL mặc Bikini trực tiếp trên đợt chạy đang chờ (giữ nguyên imagePaths[1] & product Shopee)
+  const swapModelPath = path.join(DIRS.assets, 'kol-bikini-v2.png');
+  fs.writeFileSync(swapModelPath, SAMPLE_PNG);
+  const swapModelAsset = { id: newId(), kind: 'bikini-model', name: 'kol-bikini-v2.png', path: swapModelPath, createdAt: Date.now() };
+  db.assets.push(swapModelAsset);
+  const oldBgPath = renderJob.imagePaths[1];
+  const swapRes = updateRunBikiniModel(runManual, swapModelAsset);
+  assert.equal(swapRes.updatedJobsCount, 1);
+  assert.equal(runManual.inputs.model, swapModelAsset.id);
+  assert.equal(renderJob.imagePaths[0], swapModelPath, 'Đổi ảnh KOL phải cập nhật imagePaths[0]');
+  assert.equal(renderJob.imagePaths[1], oldBgPath, 'Đổi ảnh KOL phải giữ nguyên bối cảnh imagePaths[1]');
+  assert.equal(runManual.inputs.product, setAsset.id, 'Đổi ảnh KOL phải giữ nguyên sản phẩm Shopee');
+
+  // Kiểm tra prepareManualInputsDir không lặp đuôi .png.png
+  const manualDir = prepareManualInputsDir(renderJob);
+  const fileNames = manualDir.files.map((f) => path.basename(f));
+  assert.ok(fileNames.some((n) => n === '01_kol-bikini-v2.png'), `Kỳ vọng 01_kol-bikini-v2.png, thực tế: ${fileNames.join(', ')}`);
+  assert.ok(!fileNames.some((n) => /\.png\.png$/i.test(n)), `Không được lặp đuôi .png.png: ${fileNames.join(', ')}`);
+  fs.rmSync(manualDir.folder, { recursive: true, force: true });
+
   await applyManualFileToJob(renderJob, manualOutPng, { note: 'Test manual upload render' });
   await waitUntil(() => runManual.status === 'done', 'Run completed automatically after manual render upload');
 }
 console.log('  ✓ Test 4 PASS');
 
-console.log('\n🎉 TẤT CẢ 4 BÀI TEST BIKINI CONCEPT ĐỀU PASS 100%!');
+// ------------------ TEST 5: ChatGPT Helper Extension Bridge (tasks + base64 result + JSON result) ------------------
+console.log('▶ Test 5: Kiểm tra cầu nối ChatGPT Helper extension (dataUrl PNG & JSON 6 lớp)...');
+{
+  const manifestPath = path.resolve('extensions/chatgpt-helper/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, '1.0.3');
+  assert.ok(manifest.host_permissions?.includes('https://*.oaiusercontent.com/*'));
+  assert.ok(manifest.content_scripts?.[0]?.matches?.includes('https://chatgpt.com/*'));
+
+  // DOM smoke test: CHỈ quét ảnh nằm trong lượt SAU tin nhắn user mới nhất (không lấy nhầm ảnh Slide trước đó!)
+  const exe2 = chromePath();
+  const b2 = await chromium.launch({ headless: true, ...(exe2 ? { executablePath: exe2 } : {}) });
+  try {
+    const p2 = await b2.newPage();
+    const scanPostUser = () => {
+      const turns = [...document.querySelectorAll('main article[data-testid^="conversation-turn-"], main article')];
+      let postTurns = [];
+      for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i].querySelector('[data-message-author-role="user"]')) {
+          postTurns = turns.slice(i + 1);
+          break;
+        }
+      }
+      const out = [];
+      for (const scope of postTurns) {
+        for (const img of scope.querySelectorAll('img')) {
+          if (img.closest('[data-message-author-role="user"]')) continue;
+          if (img.closest('form')) continue;
+          if (img.closest('nav, aside, header')) continue;
+          const src = img.currentSrc || img.src || '';
+          if (!src || /avatar|profile|favicon|emoji|gravatar/i.test(src)) continue;
+          if (!img.complete || img.naturalWidth < 256 || img.naturalHeight < 256) continue;
+          const r = img.getBoundingClientRect();
+          if (r.width < 120 || r.height < 120) continue;
+          out.push(img.id);
+        }
+      }
+      return out;
+    };
+
+    // Trường hợp A: Turn 3 (user gửi Slide 2) đã có nhưng Turn 4 chưa render ảnh -> TUYỆT ĐỐI không được trả #oldSlide1
+    await p2.setContent(`
+      <main>
+        <article data-testid="conversation-turn-1"><div data-message-author-role="user">Slide 1</div></article>
+        <article data-testid="conversation-turn-2"><img id="oldSlide1" src="data:image/png;base64,${SAMPLE_PNG.toString('base64')}" style="width:320px;height:320px" /></article>
+        <article data-testid="conversation-turn-3"><div data-message-author-role="user">Slide 2</div></article>
+      </main>
+    `);
+    await p2.waitForTimeout(100);
+    assert.deepEqual(await p2.evaluate(scanPostUser), [], 'Chưa có lượt trả lời mới thì phải trả mảng rỗng, không được lấy lại #oldSlide1');
+
+    // Trường hợp B: Turn 4 xuất hiện chứa ảnh #newSlide2 + badge nhỏ 40x40 -> CHỈ trả ['newSlide2']
+    await p2.evaluate((args) => {
+      const a = document.createElement('article');
+      a.setAttribute('data-testid', 'conversation-turn-4');
+      a.innerHTML = `<img id="newSlide2" src="data:image/png;base64,${args.bg}" style="width:320px;height:320px" /><img id="badgeSmall" src="data:image/png;base64,${args.sp}" style="width:40px;height:40px" />`;
+      document.querySelector('main').appendChild(a);
+    }, { bg: BG_PNG.toString('base64'), sp: SAMPLE_PNG.toString('base64') });
+    await p2.waitForTimeout(100);
+    assert.deepEqual(await p2.evaluate(scanPostUser), ['newSlide2'], 'Chỉ được bắt đúng #newSlide2 trong lượt mới nhất');
+  } finally {
+    await b2.close();
+  }
+
+  // Tạo 1 concept pending & 1 run waiting_manual để test helper data flow
+  const rawC = path.join(TMP_DATA, 'raw-ext-01.png');
+  fs.writeFileSync(rawC, BG_PNG);
+  const extConcept = await upsertAnalyzedFbConcept({
+    gender: 'bikini',
+    scraped: {
+      postKey: 'bikini_ext_1',
+      sourceUrl: 'https://www.facebook.com/share/p/1EXT123/',
+      canonicalUrl: 'https://www.facebook.com/share/p/1EXT123/',
+      authorName: 'Ext Test',
+      caption: 'Pool',
+      photos: [{ index: 1, fbid: '401', rawPath: rawC, width: 320, height: 320 }],
+    },
+    engine: 'chatgpt-manual',
+  });
+  assert.equal(extConcept.analysisEngine, 'chatgpt-manual:pending');
+
+  // Verify JSON submission via applyManualConceptAnalysis
+  const savedConcept = applyManualConceptAnalysis(extConcept.id, {
+    rawText: '```json\n' + JSON.stringify({
+      conceptTitleVi: 'Concept Từ Extension',
+      sceneTag: 'outdoor',
+      photos: [{
+        photoIndex: 1, usable: true, shotType: 'full_body', postureType: 'standing', showFullFootwear: true,
+        bottomCropBoundary: 'Full body visible', cameraPrompt: '35mm pool deck',
+        expressionPrompt: 'Relaxed smile', propsPrompt: '', propsVi: '', hasHandbagInOriginal: false,
+        lightingPrompt: 'Daylight', posePrompt: 'Standing straight', sceneAnchor: 'Deck',
+        summaryVi: 'Đứng toàn thân bên hồ bơi'
+      }]
+    }) + '\n```',
+  });
+  assert.equal(savedConcept.analysisEngine, 'chatgpt-manual:6.3 Astra');
+
+  // Verify base64 PNG decode -> applyManualFileToJob advances waiting_manual job
+  const bModelPath = path.join(DIRS.assets, 'kol-bikini-ext.png');
+  fs.writeFileSync(bModelPath, SAMPLE_PNG);
+  const bModel = { id: newId(), kind: 'bikini-model', name: 'kol-bikini-ext.png', path: bModelPath, createdAt: Date.now() };
+  db.assets.push(bModel);
+  const extRun = createRun({
+    workflowId: 'bikini-concept',
+    inputs: { model: bModel.id, fbConceptId: extConcept.id },
+    options: { cleanBackground: false },
+  });
+  const rk = Object.keys(extRun.stages._jobs || {}).find((k) => k.startsWith('render:'));
+  const rj = db.jobs.find((j) => j.id === extRun.stages._jobs[rk]);
+  assert.equal(rj.status, 'waiting_manual');
+
+  const tmpFromB64 = path.join(TMP_DATA, 'ext-result.png');
+  const dataUrl = `data:image/png;base64,${SAMPLE_PNG.toString('base64')}`;
+  const m = dataUrl.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/s);
+  fs.writeFileSync(tmpFromB64, Buffer.from(m[2], 'base64'));
+  await applyManualFileToJob(rj, tmpFromB64, { note: 'Gửi từ ChatGPT Helper', source: 'chatgpt-helper' });
+  const start = Date.now();
+  while (extRun.status !== 'done' && Date.now() - start < 8000) {
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  assert.equal(extRun.status, 'done', 'Run phải hoàn tất sau khi nhận ảnh từ ChatGPT Helper');
+}
+console.log('  ✓ Test 5 PASS');
+
+console.log('\n🎉 TẤT CẢ 5 BÀI TEST BIKINI CONCEPT ĐỀU PASS 100%!');
 fs.rmSync(TMP_DATA, { recursive: true, force: true });
 process.exit(0);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import express from 'express';
 import multer from 'multer';
 import { db, save, DIRS, DATA_DIR, newId, mediaUrl, updateSettings } from './db.js';
@@ -19,8 +20,10 @@ import {
   prepareManualInputsDir,
   openFolderInExplorer,
   applyManualFileToJob,
+  findLatestDownloadFile,
   findLatestDownloadForJob,
   markDownloadImported,
+  updateRunBikiniModel,
 } from './queue.js';
 import { publish } from './social.js';
 import * as zernio from './zernio.js';
@@ -65,6 +68,7 @@ import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUN
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
 import { fbBrowserStatus, showFbBrowser, closeFbBrowser } from './facebookPostScraper.js';
 import { listFbConcepts, importFbConcepts, updateFbConcept, reanalyzeFbConcept, deleteFbConcept, prepareManualConceptAnalysis, applyManualConceptAnalysis } from './facebookConcepts.js';
+import { buildBikiniAnalysisPrompt } from './workflows/bikini-prompts.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -95,7 +99,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 const app = express();
-app.use(express.json({ limit: '20mb' })); // PUT /api/runs/:id/products gửi kèm PNG khung mã (data URL) của từng ảnh
+app.use(express.json({ limit: '30mb' })); // PUT /api/runs/:id/products & tiện ích ChatGPT Helper gửi kèm ảnh base64
 app.use('/media', express.static(DATA_DIR));
 
 const upload = multer({
@@ -607,10 +611,10 @@ app.delete('/api/clips/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- Ảnh: model / sản phẩm / bối cảnh ----------
+// ---------- Ảnh: model / bikini-model / sản phẩm / bối cảnh ----------
 app.post('/api/assets', upload.single('file'), wrap(async (req, res) => {
   const kind = req.body.kind;
-  if (!['model', 'product', 'background', 'logo'].includes(kind)) throw new Error('kind không hợp lệ');
+  if (!['model', 'bikini-model', 'product', 'background', 'logo'].includes(kind)) throw new Error('kind không hợp lệ');
   const id = newId();
   let ext = path.extname(req.file.filename).toLowerCase();
   if (['.jfif', '.jif', '.jpe'].includes(ext)) ext = '.jpg';
@@ -644,6 +648,81 @@ app.post('/api/assets', upload.single('file'), wrap(async (req, res) => {
   db.assets.unshift(a);
   save();
   res.json({ ...a, url: mediaUrl(dest) });
+}));
+
+app.post('/api/assets/import-downloads', wrap(async (req, res) => {
+  const kind = String(req.body?.kind || 'bikini-model').trim();
+  if (!['model', 'bikini-model', 'product', 'background', 'logo'].includes(kind)) throw new Error('kind không hợp lệ');
+  const maxAgeMs = Number(req.body?.maxAgeMs) || 30 * 60 * 1000;
+  const found = findLatestDownloadFile({ type: 'image', maxAgeMs, ignoreUsed: true });
+  if (!found) {
+    throw new Error('Không thấy file ảnh mới nào (.png/.jpg/.webp) trong thư mục Downloads (30 phút gần nhất).');
+  }
+  const id = newId();
+  let ext = path.extname(found.name).toLowerCase();
+  if (['.jfif', '.jif', '.jpe'].includes(ext)) ext = '.jpg';
+  if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) ext = '.png';
+  const dest = path.join(DIRS.assets, id + ext);
+  fs.copyFileSync(found.path, dest);
+  const a = { id, kind, name: found.name, path: dest, createdAt: Date.now() };
+  db.assets.unshift(a);
+  save();
+  res.json({ ...a, url: mediaUrl(dest) });
+}));
+
+app.post('/api/runs/:id/bikini-model', upload.single('file'), wrap(async (req, res) => {
+  const run = db.runs.find((r) => r.id === req.params.id);
+  if (!run) throw new Error('Không tìm thấy lần chạy');
+  if (run.workflow !== 'bikini-concept') throw new Error('Chỉ hỗ trợ đổi ảnh KOL trên quy trình Bikini Concept');
+
+  let asset = null;
+  try {
+    if (req.file?.path) {
+      const id = newId();
+      let ext = path.extname(req.file.originalname || req.file.filename).toLowerCase();
+      if (['.jfif', '.jif', '.jpe'].includes(ext)) ext = '.jpg';
+      if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) ext = '.png';
+      const dest = path.join(DIRS.assets, id + ext);
+      fs.renameSync(req.file.path, dest);
+      asset = {
+        id,
+        kind: 'bikini-model',
+        name: req.file.originalname || `kol-bikini-${id}${ext}`,
+        path: dest,
+        createdAt: Date.now(),
+      };
+      db.assets.unshift(asset);
+    } else if (req.body?.fromDownloads === true || req.body?.fromDownloads === 'true') {
+      const found = findLatestDownloadFile({ type: 'image', maxAgeMs: Number(req.body?.maxAgeMs) || 30 * 60 * 1000, ignoreUsed: true });
+      if (!found) {
+        throw new Error('Không thấy file ảnh mới nào (.png/.jpg/.webp) trong thư mục Downloads (30 phút gần nhất).');
+      }
+      const id = newId();
+      let ext = path.extname(found.name).toLowerCase();
+      if (['.jfif', '.jif', '.jpe'].includes(ext)) ext = '.jpg';
+      if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) ext = '.png';
+      const dest = path.join(DIRS.assets, id + ext);
+      fs.copyFileSync(found.path, dest);
+      asset = { id, kind: 'bikini-model', name: found.name, path: dest, createdAt: Date.now() };
+      db.assets.unshift(asset);
+    } else if (req.body?.assetId) {
+      asset = db.assets.find((a) => a.id === req.body.assetId);
+      if (!asset) throw new Error('Không tìm thấy ảnh KOL mặc Bikini trong thư viện');
+    } else {
+      throw new Error('Thiếu ảnh KOL mặc Bikini (chọn file tải lên, lấy từ Downloads, hoặc truyền assetId)');
+    }
+
+    const { updatedJobsCount } = updateRunBikiniModel(run, asset);
+    res.json({
+      ok: true,
+      asset: { ...asset, url: mediaUrl(asset.path) },
+      updatedJobsCount,
+      run: viewRun(run),
+    });
+  } catch (err) {
+    if (req.file?.path) rm(req.file.path);
+    throw err;
+  }
 }));
 
 // Tạo lại ảnh "sạch" từ 1 ảnh trong thư viện (bỏ người/vật thể, chỉ giữ sản phẩm) bằng job sinh ảnh trên Flow.
@@ -1143,6 +1222,111 @@ app.options('/api/shop-batch/import-product-images', extCors);
 app.post('/api/shop-batch/import-product-images', extCors, wrap(async (req, res) => {
   res.json(updateShopBatchItemImages(req.body || {}));
 }));
+
+// ---------- Tiện ích Chrome: Video Studio – ChatGPT Helper (bán tự động trên Chrome cá nhân, 0% Cloudflare) ----------
+app.options('/api/chatgpt-helper/tasks', extCors);
+app.get('/api/chatgpt-helper/tasks', extCors, wrap(async (_req, res) => {
+  const jobs = db.jobs
+    .filter((j) => j.status === 'waiting_manual')
+    .filter((j) => !(j.stage === 'tryon' && j.meta?.tryOnKey))
+    .slice()
+    .sort((a, b) => (a.meta?.outfitIndex ?? 999) - (b.meta?.outfitIndex ?? 999) || (a.createdAt || 0) - (b.createdAt || 0))
+    .map((job) => {
+      const info = getJobManualInfo(job);
+      return {
+        id: job.id,
+        kind: 'image_job',
+        label: job.videoLabel || job.id,
+        runId: job.runId || null,
+        stage: job.stage || null,
+        prompt: info.manualPrompt,
+        inputCount: info.inputFiles.length,
+        files: info.inputFiles.map((f, idx) => {
+          const cleanName = path.basename(f.path).replace(/\.(png|jpe?g|webp|gif)$/i, '');
+          const ext = path.extname(f.path) || '.png';
+          return {
+            index: idx + 1,
+            name: `${String(idx + 1).padStart(2, '0')}_${cleanName}${ext}`,
+            url: mediaUrl(f.path),
+          };
+        }),
+      };
+    });
+
+  const concepts = (db.fbConcepts || [])
+    .filter((c) => c.gender === 'bikini' && c.analysisEngine === 'chatgpt-manual:pending')
+    .slice()
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    .map((c) => {
+      const validPhotos = (c.photos || []).filter((p) => p?.rawPath && fs.existsSync(p.rawPath));
+      if (!validPhotos.length) return null;
+      return {
+        id: c.id,
+        kind: 'concept_analysis',
+        label: `Phân tích Concept: ${c.title || c.id}`,
+        prompt: buildBikiniAnalysisPrompt({
+          authorName: c.authorName || '',
+          caption: c.caption || '',
+          batchIndexes: validPhotos.map((p) => p.index),
+          includeConceptMeta: true,
+        }),
+        inputCount: validPhotos.length,
+        files: validPhotos.map((p, idx) => ({
+          index: idx + 1,
+          name: `${String(p.index || idx + 1).padStart(2, '0')}${path.extname(p.rawPath) || '.jpg'}`,
+          url: mediaUrl(p.rawPath),
+        })),
+      };
+    })
+    .filter(Boolean);
+
+  res.json({ ok: true, jobs, concepts, totalPending: jobs.length + concepts.length });
+}));
+
+app.options('/api/chatgpt-helper/jobs/:id/result', extCors);
+app.post('/api/chatgpt-helper/jobs/:id/result', extCors, wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) throw new Error('Không tìm thấy job');
+  const dataUrl = String(req.body?.dataUrl || '').trim();
+  const m = dataUrl.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/s);
+  if (!m) throw new Error('Dữ liệu ảnh không hợp lệ (cần data:image/...;base64,...)');
+  const subType = m[1].toLowerCase().replace('jpeg', 'jpg');
+  const rawExt = ['png', 'jpg', 'webp'].includes(subType) ? `.${subType}` : '.png';
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length < 500) throw new Error(`Ảnh gửi về quá nhỏ (${buf.length} bytes), có thể bị lỗi.`);
+
+  const rawTmp = path.join(DIRS.tmp, `cgpt-helper-${newId()}${rawExt}`);
+  let finalTmp = rawTmp;
+  fs.writeFileSync(rawTmp, buf);
+  try {
+    if (rawExt === '.webp') {
+      const pngTmp = rawTmp.replace(/\.webp$/i, '.png');
+      try {
+        execFileSync('ffmpeg', ['-y', '-i', rawTmp, pngTmp], { stdio: 'ignore', windowsHide: true });
+        if (fs.existsSync(pngTmp) && fs.statSync(pngTmp).size >= 500) finalTmp = pngTmp;
+      } catch {
+        /* giữ nguyên webp nếu ffmpeg không chạy được */
+      }
+    }
+    const updated = await applyManualFileToJob(job, finalTmp, {
+      note: String(req.body?.note || '').trim() || `Gửi từ ChatGPT Helper: ${req.body?.filename || 'chatgpt.png'}`,
+      source: 'chatgpt-helper',
+    });
+    res.json({ ok: true, job: viewJob(updated) });
+  } finally {
+    rm(rawTmp);
+    if (finalTmp !== rawTmp) rm(finalTmp);
+  }
+}));
+
+app.options('/api/chatgpt-helper/concepts/:id/result', extCors);
+app.post('/api/chatgpt-helper/concepts/:id/result', extCors, wrap(async (req, res) => {
+  const concept = applyManualConceptAnalysis(req.params.id, {
+    rawText: req.body?.rawText || '',
+    modelLabel: req.body?.modelLabel || '6.3 Astra',
+  });
+  res.json({ ok: true, concept });
+}));
 app.post('/api/shop-batch/create', wrap(async (req, res) => {
   res.json(await createShopBatch(req.body || {}));
 }));
@@ -1457,6 +1641,12 @@ app.post('/api/jobs/:id/remove-watermark', wrap(async (req, res) => {
       await imageThumb(job.outputPath, thumb).catch(() => {});
       job.thumbPath = thumb;
       job.watermarkCleanedAt = Date.now();
+      if (job.meta?.assetId) {
+        const regAsset = db.assets.find((a) => a.id === job.meta.assetId);
+        if (regAsset?.path && path.resolve(regAsset.path) !== path.resolve(job.outputPath) && fs.existsSync(job.outputPath)) {
+          fs.copyFileSync(job.outputPath, regAsset.path);
+        }
+      }
       // Nếu job thuộc 1 đợt chạy có ảnh đã in mã sản phẩm -> xoá cache cũ để in lại trên ảnh sạch
       if (job.runId) {
         const run = db.runs.find((r) => r.id === job.runId);
@@ -1518,6 +1708,12 @@ app.post('/api/runs/:id/remove-watermark', wrap(async (req, res) => {
         await imageThumb(job.outputPath, thumb).catch(() => {});
         job.thumbPath = thumb;
         job.watermarkCleanedAt = Date.now();
+        if (job.meta?.assetId) {
+          const regAsset = db.assets.find((a) => a.id === job.meta.assetId);
+          if (regAsset?.path && path.resolve(regAsset.path) !== path.resolve(job.outputPath) && fs.existsSync(job.outputPath)) {
+            fs.copyFileSync(job.outputPath, regAsset.path);
+          }
+        }
       } else {
         alreadyClean++;
       }

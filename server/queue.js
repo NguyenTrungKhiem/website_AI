@@ -557,14 +557,15 @@ export function prepareManualInputsDir(job) {
   for (const item of info.inputFiles) {
     if (!item.path || !fs.existsSync(item.path)) continue;
     const ext = path.extname(item.path) || (item.kind === 'video' ? '.mp4' : '.png');
+    const cleanLabel = String(item.label || '').replace(/\.(png|jpe?g|webp|gif|mp4|mov|webm)$/i, '');
     if (item.kind === 'video') {
-      const dest = path.join(folder, `00_video_${safeFileSlug(item.label)}${ext}`);
+      const dest = path.join(folder, `00_video_${safeFileSlug(cleanLabel)}${ext}`);
       fs.copyFileSync(item.path, dest);
       files.push(dest);
     } else {
       imgIdx += 1;
       const prefix = String(imgIdx).padStart(2, '0');
-      const dest = path.join(folder, `${prefix}_${safeFileSlug(item.label)}${ext}`);
+      const dest = path.join(folder, `${prefix}_${safeFileSlug(cleanLabel)}${ext}`);
       fs.copyFileSync(item.path, dest);
       files.push(dest);
     }
@@ -649,15 +650,13 @@ export async function applyManualFileToJob(job, filePath, { note, source = 'manu
 }
 
 /**
- * Tìm file ảnh/video mới tải về gần nhất trong thư mục Downloads (mặc định trong 15 phút qua)
- * chưa từng được nạp trước đó.
+ * Tìm file ảnh/video mới tải về gần nhất trong thư mục Downloads (mặc định trong 15 phút qua).
  */
-export function findLatestDownloadForJob(job, { maxAgeMs = 15 * 60 * 1000, downloadsDir } = {}) {
-  if (!job) throw new Error('Không tìm thấy job');
+export function findLatestDownloadFile({ type = 'image', maxAgeMs = 15 * 60 * 1000, downloadsDir, ignoreUsed = false } = {}) {
   const dir = downloadsDir || path.join(os.homedir(), 'Downloads');
   if (!fs.existsSync(dir)) return null;
 
-  const isImage = job.type === 'image';
+  const isImage = type === 'image';
   const exts = isImage ? new Set(['.png', '.jpg', '.jpeg', '.webp']) : new Set(['.mp4', '.mov', '.webm']);
   const now = Date.now();
   const candidates = [];
@@ -680,7 +679,7 @@ export function findLatestDownloadForJob(job, { maxAgeMs = 15 * 60 * 1000, downl
     if (now - st.mtimeMs > maxAgeMs) continue;
 
     const fingerprint = `${fullPath}:${st.size}:${Math.floor(st.mtimeMs)}`;
-    if (importedDownloadFingerprints.has(fingerprint)) continue;
+    if (!ignoreUsed && importedDownloadFingerprints.has(fingerprint)) continue;
 
     candidates.push({
       path: fullPath,
@@ -695,6 +694,65 @@ export function findLatestDownloadForJob(job, { maxAgeMs = 15 * 60 * 1000, downl
   return candidates[0] || null;
 }
 
+export function findLatestDownloadForJob(job, { maxAgeMs = 15 * 60 * 1000, downloadsDir } = {}) {
+  if (!job) throw new Error('Không tìm thấy job');
+  return findLatestDownloadFile({ type: job.type, maxAgeMs, downloadsDir, ignoreUsed: false });
+}
+
 export function markDownloadImported(fingerprint) {
   if (fingerprint) importedDownloadFingerprints.add(fingerprint);
+}
+
+/**
+ * Thay ảnh #1 (KOL đã mặc sẵn Bikini) trên 1 đợt chạy `bikini-concept` đang có:
+ * giữ nguyên toàn bộ ảnh bối cảnh sạch `imagePaths[1]` và metadata sản phẩm Shopee (nếu đã gắn).
+ */
+export function updateRunBikiniModel(run, asset) {
+  if (!run || run.workflow !== 'bikini-concept') throw new Error('Chỉ hỗ trợ đổi ảnh KOL trên quy trình Bikini Concept');
+  if (!asset || !asset.path || !fs.existsSync(asset.path)) throw new Error('Ảnh KOL mặc Bikini không tồn tại trên đĩa');
+
+  const oldModelId = run.inputs?.model || null;
+  const oldModelAsset = oldModelId ? db.assets.find((a) => a.id === oldModelId) : null;
+  const hasSeparateProduct = Boolean(
+    run.inputs?.product ||
+    (Array.isArray(run.inputs?.modelOutfits) && run.inputs.modelOutfits.some((o) => {
+      const sid = o?.items?.set;
+      if (!sid) return false;
+      const sa = db.assets.find((x) => x.id === sid);
+      return sa && sa.kind === 'product';
+    }))
+  );
+
+  run.inputs ||= {};
+  run.inputs.model = asset.id;
+
+  if (!hasSeparateProduct && Array.isArray(run.inputs.modelOutfits)) {
+    for (const o of run.inputs.modelOutfits) {
+      if (o?.items) o.items.set = asset.id;
+    }
+  }
+
+  const jobsMap = run.stages?._jobs || {};
+  let updatedJobsCount = 0;
+  for (const [key, jid] of Object.entries(jobsMap)) {
+    if (!key.startsWith('render:')) continue;
+    const job = db.jobs.find((j) => j.id === jid);
+    if (!job || job.status === 'done') continue;
+    const rest = Array.isArray(job.imagePaths) ? job.imagePaths.slice(1) : [];
+    job.imagePaths = [asset.path, ...rest];
+    if (!hasSeparateProduct) {
+      job.meta = { ...(job.meta || {}), mainAssetId: asset.id };
+    }
+    if (job.videoLabel) {
+      if (!hasSeparateProduct && oldModelAsset?.name && job.videoLabel.includes(oldModelAsset.name)) {
+        job.videoLabel = job.videoLabel.replace(oldModelAsset.name, asset.name);
+      } else if (job.videoLabel.includes('kol-nu.png')) {
+        job.videoLabel = job.videoLabel.replace('kol-nu.png', asset.name);
+      }
+    }
+    updatedJobsCount += 1;
+  }
+
+  save();
+  return { updatedJobsCount };
 }

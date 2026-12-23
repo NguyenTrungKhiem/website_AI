@@ -365,6 +365,14 @@ export function AssetPicker({ kind, label, assets, value, onChange, refresh, sta
       addSelected(id);
       setSlider(null);
     });
+  const isBikiniModel = kind === 'bikini-model';
+  const importBikiniFromDownloads = () =>
+    run(async () => {
+      const added = await api.importAssetFromDownloads('bikini-model');
+      await refresh();
+      if (added?.id) onChange(added.id);
+    });
+  const selectedBikiniAsset = isBikiniModel && selectedIds[0] ? list.find((a) => a.id === selectedIds[0]) : null;
   return (
     <div className="picker">
       <div className="picker-head">
@@ -374,10 +382,73 @@ export function AssetPicker({ kind, label, assets, value, onChange, refresh, sta
           {selectedIds.length > 0 && <a onClick={() => onChange(multiple ? [] : null)}>Bỏ chọn</a>}
         </span>
       </div>
+      {isBikiniModel && (
+        <div
+          className="stack"
+          style={{
+            gap: 8,
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: 'rgba(236, 72, 153, 0.08)',
+            border: '1px dashed rgba(244, 114, 182, 0.55)',
+          }}
+        >
+          <div className="row" style={{ gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {selectedBikiniAsset ? (
+              <img
+                src={selectedBikiniAsset.url}
+                alt={selectedBikiniAsset.name}
+                style={{ width: 64, height: 84, objectFit: 'cover', borderRadius: 8, border: '2px solid #f472b6', flexShrink: 0 }}
+              />
+            ) : (
+              <div
+                className="muted small"
+                style={{
+                  width: 64,
+                  height: 84,
+                  borderRadius: 8,
+                  border: '1px dashed rgba(255,255,255,0.25)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  textAlign: 'center',
+                  fontSize: 11,
+                  padding: 4,
+                  flexShrink: 0,
+                }}
+              >
+                Chưa có ảnh
+              </div>
+            )}
+            <div className="stack" style={{ gap: 6, flex: '1 1 200px', minWidth: 0 }}>
+              <small>
+                {selectedBikiniAsset
+                  ? <>✓ Đang chọn làm <b>Ảnh #1</b>: <b>{selectedBikiniAsset.name}</b></>
+                  : <><b>Đưa Ảnh KOL đã mặc sẵn Bikini (vừa tạo trên ChatGPT) vào đây</b> — kho riêng, không lẫn với <code>kol-nu.png</code> gốc.</>}
+              </small>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <FileDrop accept="image/*" onFiles={upload}>
+                  <button type="button" className="small-btn primary" disabled={busy}>
+                    {busy ? '⏳ Đang tải…' : '📤 Chọn / Kéo thả ảnh từ máy'}
+                  </button>
+                </FileDrop>
+                <button type="button" className="small-btn" disabled={busy} onClick={importBikiniFromDownloads}>
+                  📥 Lấy ảnh mới nhất từ Downloads
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="thumbs">
         <FileDrop accept="image/*" multiple onFiles={upload}>
           <div className="thumb add">{busy ? '…' : '+ Tải ảnh'}</div>
         </FileDrop>
+        {isBikiniModel && list.length === 0 && (
+          <small className="muted" style={{ alignSelf: 'center', padding: '0 8px' }}>
+            Chưa có ảnh KOL mặc Bikini nào — bấm nút tải ở trên để thêm.
+          </small>
+        )}
         {list.map((a) => (
           <div
             key={a.id}

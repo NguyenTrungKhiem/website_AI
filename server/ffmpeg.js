@@ -411,43 +411,60 @@ function runStderr(args) {
 }
 
 /**
- * Độ sáng / màu trung bình (YUV 0–255) của PHẦN NỀN trong 1 đoạn video: 2 dải dọc sát mép trái và phải (mỗi dải 18% chiều rộng,
- * thường là tường / cửa của bối cảnh) để người mẫu đổi dáng / cỡ khung hình không làm lệch số đo. start / dur tính bằng giây.
+ * Độ sáng / màu / độ bão hoà trung bình (YUV 0–255) của PHẦN NỀN trong 1 đoạn video:
+ * 2 dải dọc sát mép trái và phải (mỗi dải 16% chiều rộng) và tuỳ chọn dải đỉnh (12% chiều cao, tránh cơ thể khi nhảy)
+ * để người mẫu đổi dáng / cỡ khung hình không làm lệch số đo. start / dur tính bằng giây.
  */
-export async function backgroundStats(src, { start = 0, dur = 0.4 } = {}) {
-  const vals = { YAVG: [], UAVG: [], VAVG: [] };
-  for (const x of ['0', 'iw*0.82']) {
-    const err = await runStderr(['-hide_banner', '-ss', String(Math.max(0, start)), '-t', String(dur), '-i', src, '-vf', `crop=iw*0.18:ih:${x}:0,signalstats,metadata=mode=print`, '-f', 'null', '-']);
-    for (const m of err.matchAll(/lavfi\.signalstats\.(YAVG|UAVG|VAVG)=([\d.]+)/g)) vals[m[1]].push(Number(m[2]));
+export async function backgroundStats(src, { start = 0, dur = 0.4, includeTop = false } = {}) {
+  const vals = { YAVG: [], UAVG: [], VAVG: [], SATAVG: [] };
+  const crops = ['crop=iw*0.16:ih:0:0', 'crop=iw*0.16:ih:iw*0.84:0'];
+  if (includeTop) crops.push('crop=iw:ih*0.12:0:0');
+  for (const crop of crops) {
+    const err = await runStderr(['-hide_banner', '-ss', String(Math.max(0, start)), '-t', String(dur), '-i', src, '-vf', `${crop},signalstats,metadata=mode=print`, '-f', 'null', '-']);
+    for (const m of err.matchAll(/lavfi\.signalstats\.(YAVG|UAVG|VAVG|SATAVG)=([\d.]+)/g)) vals[m[1]].push(Number(m[2]));
   }
   const avg = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : NaN);
-  return { y: avg(vals.YAVG), u: avg(vals.UAVG), v: avg(vals.VAVG) };
+  return { y: avg(vals.YAVG), u: avg(vals.UAVG), v: avg(vals.VAVG), sat: avg(vals.SATAVG) };
 }
 
 /**
  * CÂN MÀU phân cảnh sau theo phân cảnh trước (ghép 2 phân cảnh tạo riêng: Flow hay ra phân cảnh 2 sáng / tối hoặc ám màu khác).
- * So nền của 0,4s CUỐI video tham chiếu với 0,4s ĐẦU video cần chỉnh, rồi nhân độ sáng (Y) và dịch 2 kênh màu (U, V) của cả video
- * cần chỉnh cho khớp (giới hạn ±20% sáng, ±10 màu để không làm hỏng video khi số đo bất thường). Lệch rất nhỏ thì không chỉnh.
- * Trả { applied, ky, du, dv, ref, cur }; applied = true thì video đã chỉnh được ghi ra dest.
+ * So nền của 0,4s CUỐI video tham chiếu với 0,4s ĐẦU video cần chỉnh, rồi nhân độ sáng (Y), dịch 2 kênh màu (U, V) và
+ * (tuỳ chọn) chỉnh độ bão hoà quanh trục 128 trong giới hạn an toàn để không làm hỏng video khi số đo bất thường.
+ * Trả { applied, ky, du, dv, ksat, ref, cur }; applied = true thì video đã chỉnh được ghi ra dest.
  */
-export async function colorMatchVideo(refVideo, src, dest) {
+export async function colorMatchVideo(refVideo, src, dest, { includeTop = false, matchSaturation = false } = {}) {
   const refInfo = await probe(refVideo);
-  const ref = await backgroundStats(refVideo, { start: (refInfo.duration || 1) - 0.45, dur: 0.4 });
-  const cur = await backgroundStats(src, { start: 0.05, dur: 0.4 });
-  if (![ref.y, ref.u, ref.v, cur.y, cur.u, cur.v].every(Number.isFinite) || cur.y <= 0) return { applied: false, ref, cur, reason: 'không đo được' };
+  const ref = await backgroundStats(refVideo, { start: (refInfo.duration || 1) - 0.45, dur: 0.4, includeTop });
+  const cur = await backgroundStats(src, { start: 0.05, dur: 0.4, includeTop });
+  if (![ref.y, ref.u, ref.v, cur.y, cur.u, cur.v].every(Number.isFinite) || cur.y <= 0) {
+    return { applied: false, ref, cur, reason: 'không đo được' };
+  }
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
   const ky = clamp(ref.y / cur.y, 0.8, 1.25);
-  const du = clamp(ref.u - cur.u, -10, 10);
-  const dv = clamp(ref.v - cur.v, -10, 10);
-  if (Math.abs(ky - 1) < 0.015 && Math.abs(du) < 1.5 && Math.abs(dv) < 1.5) return { applied: false, ky, du, dv, ref, cur, reason: 'đã khớp' };
+  const ksat = (matchSaturation && Number.isFinite(ref.sat) && Number.isFinite(cur.sat) && cur.sat > 2)
+    ? clamp(ref.sat / cur.sat, 0.85, 1.18)
+    : 1;
+  const du = clamp(ref.u - ((cur.u - 128) * ksat + 128), -14, 14);
+  const dv = clamp(ref.v - ((cur.v - 128) * ksat + 128), -14, 14);
+  if (Math.abs(ky - 1) < 0.015 && Math.abs(du) < 1.5 && Math.abs(dv) < 1.5 && Math.abs(ksat - 1) < 0.03) {
+    return { applied: false, ky, du, dv, ksat, ref, cur, reason: 'đã khớp' };
+  }
   const off = (d) => (d >= 0 ? `+${d.toFixed(2)}` : `-${Math.abs(d).toFixed(2)}`);
+  const yExpr = `clip(val*${ky.toFixed(4)},16,235)`;
+  const uExpr = ksat !== 1
+    ? `clip((val-128)*${ksat.toFixed(4)}+128${off(du)},16,240)`
+    : `clip(val${off(du)},16,240)`;
+  const vExpr = ksat !== 1
+    ? `clip((val-128)*${ksat.toFixed(4)}+128${off(dv)},16,240)`
+    : `clip(val${off(dv)},16,240)`;
   await run(ffmpegPath, [
     '-y', '-i', src,
-    '-vf', `lutyuv=y=val*${ky.toFixed(4)}:u=val${off(du)}:v=val${off(dv)}`,
+    '-vf', `lutyuv=y='${yExpr}':u='${uExpr}':v='${vExpr}'`,
     '-c:v', 'libx264', '-crf', '15', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'copy',
     dest,
   ]);
-  return { applied: true, ky, du, dv, ref, cur };
+  return { applied: true, ky, du, dv, ksat, ref, cur };
 }
 
 // Trích xuất khung hình cuối cùng của video ở định dạng PNG chuẩn màu rgb24 nguyên bản (giữ nguyên dải màu gốc, không bị nén mất màu như JPG)

@@ -135,7 +135,7 @@ Output ONE single photograph of this woman (not a collage, not a sheet, not mult
 
 {CROP_LOCK_HEADER}
 
-BODY & STATURE: preserve her exact natural body shape, curves, shoulder/waist proportions, and facial bone structure from image 1 (face shape, eyes, eyebrows, nose, lips, skin tone, hair color). Same woman, instantly recognizable.
+BODY & STATURE — STRICT 1:1 BODY-PROPORTION LOCK: preserve her exact natural body build and hourglass proportions from image 1 faithfully — keep the exact full bust volume, narrow defined waist, full rounded hips and lower-body/thigh fullness, shoulder width, and natural arm/leg thickness shown in image 1, plus her exact facial bone structure (face shape, eyes, eyebrows, nose, lips, skin tone, hair color). Do NOT slim down, flatten, narrow, compress, or normalize her bust, waist-to-hip ratio, or hips into a generic skinny fashion model. Same woman and exact same silhouette, instantly recognizable.
 
 {EXPRESSION_BLOCK}
 

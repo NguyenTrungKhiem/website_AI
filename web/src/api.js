@@ -37,6 +37,15 @@ export const api = {
     f.append('file', file);
     return req('POST', '/api/assets', f);
   },
+  importAssetFromDownloads: (kind = 'bikini-model') => req('POST', '/api/assets/import-downloads', { kind }),
+  setRunBikiniModel: (runId, payload) => {
+    if (payload instanceof File) {
+      const f = new FormData();
+      f.append('file', payload);
+      return req('POST', `/api/runs/${runId}/bikini-model`, f);
+    }
+    return req('POST', `/api/runs/${runId}/bikini-model`, payload || {});
+  },
   deleteAsset: (id) => req('DELETE', `/api/assets/${id}`),
   cleanAsset: (id, prompt, opts = {}) => req('POST', `/api/assets/${id}/clean`, { prompt, ...opts }),
   cleanFromFlow: (id) => req('POST', `/api/assets/${id}/clean-from-flow`),

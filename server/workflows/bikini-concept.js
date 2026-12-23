@@ -48,7 +48,7 @@ export default {
     hidden: true,
   },
   inputs: [
-    { key: 'model', kind: 'model', label: 'Ảnh Model đã mặc sẵn Bikini (tạo từ ChatGPT)', required: true },
+    { key: 'model', kind: 'bikini-model', label: '👙 Ảnh KOL đã mặc sẵn Bikini (tạo từ ChatGPT)', required: true },
     { key: 'product', kind: 'product', label: 'Sản phẩm Shopee (tuỳ chọn — bóc tên, giá, hoa hồng xuất Excel)', required: false },
   ],
   prompts: {

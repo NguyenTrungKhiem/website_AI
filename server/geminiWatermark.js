@@ -330,7 +330,7 @@ function evaluateBoundaryLoss(rgb, W, H, cx, cy, size, alpha) {
  * Dò tìm và căn chỉnh sub-pixel ngôi sao 4 cánh trong vùng ROI rgb24.
  * Trả về { detected: false } nếu không thấy ngôi sao thật (đảm bảo idempotent — chạy nhiều lần không hỏng ảnh).
  */
-export function detectStarInPatch(rgb, W, H, guessCx, guessCy, guessSize, { minScore = 0.28, searchRadius = 10 } = {}) {
+export function detectStarInPatch(rgb, W, H, guessCx, guessCy, guessSize, { minScore = 0.28, minDrop = 3.2, searchRadius = 10, allowTexturedAnchor = true } = {}) {
   const initEst = estimateAlphaAt(rgb, W, H, guessCx, guessCy, guessSize);
   const initAlpha = initEst.alpha >= 0.10 && initEst.alpha <= 0.90 ? initEst.alpha : 0.32;
 
@@ -393,13 +393,25 @@ export function detectStarInPatch(rgb, W, H, guessCx, guessCy, guessSize, { minS
 
   // Kiểm tra chốt an toàn chống nhận nhầm (idempotency + 4-quadrant consistency)
   const drop = (best.rawLoss || 0) - (best.loss || 0);
+  const anchorDist = Math.hypot(best.cx - guessCx, best.cy - guessCy);
   const minPositiveQuads = finalEst.usableQuads >= 4 ? 3 : Math.max(2, finalEst.usableQuads);
-  const detected =
+  const standardHit =
     best.alpha >= 0.11 &&
     best.alpha <= 0.92 &&
     best.score >= minScore &&
-    drop >= 3.2 &&
+    drop >= minDrop &&
     finalEst.quadsPositive >= minPositiveQuads;
+  // Nhánh phụ chặt chẽ cho sao nằm đúng vị trí chuẩn Flow/Gemini nhưng đè lên nền gạch lát / vỉa hè sáng nhiều vân
+  const texturedAnchorHit =
+    allowTexturedAnchor &&
+    anchorDist <= 4.5 &&
+    best.alpha >= 0.25 &&
+    best.alpha <= 0.90 &&
+    best.score >= 0.08 &&
+    drop >= 1.8 &&
+    finalEst.usableQuads >= 3 &&
+    finalEst.quadsPositive === finalEst.usableQuads;
+  const detected = standardHit || texturedAnchorHit;
 
   return {
     detected,
@@ -764,7 +776,7 @@ export async function cleanGeminiWatermarkImage(srcPath, destPath = srcPath, opt
       match.cx,
       match.cy,
       match.size,
-      { minScore: Math.max(0.32, opts.minScore ?? 0.28), searchRadius: 8 },
+      { minScore: Math.max(0.32, opts.minScore ?? 0.28), searchRadius: 8, allowTexturedAnchor: false },
     );
     if (pass2.detected && pass2.alpha >= 0.14) {
       cleanedRoi = unblendAndPolishPatch(cleanedRoi, roiW, roiH, pass2);

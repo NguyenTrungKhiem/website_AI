@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Video Studio – ChatGPT Helper",
+  "version": "1.0.3",
+  "description": "Tự gắn ảnh, điền prompt an toàn và gửi ảnh/JSON kết quả từ Chrome ChatGPT cá nhân thẳng về Video Studio (0% Cloudflare).",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:3001/*",
+    "http://localhost:3001/*",
+    "https://chatgpt.com/*",
+    "https://*.oaiusercontent.com/*",
+    "https://*.openai.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
