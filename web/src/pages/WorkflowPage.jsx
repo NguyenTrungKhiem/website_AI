@@ -2365,9 +2365,9 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
           {r.frameUrl && <figure className="mini"><img src={r.frameUrl} alt="" /><figcaption>Khung hình gốc</figcaption></figure>}
           {kfJob && (
             <div className="stack bg-job">
-              <small className="muted">Ảnh Bước 2 – KOL mặc đồ khớp góc camera (0 credit)</small>
+              <small className="muted">Ảnh Bước 2 – KOL mặc đồ trên nền gốc (0 credit)</small>
               <JobCard compact job={kfJob} refresh={refresh} />
-              <small className="muted">Thử lại hoặc Sửa prompt (0 credit) tới khi ưng mặt, vóc dáng, đồ &amp; góc quay rồi mới bấm Tiếp tục.</small>
+              <small className="muted">So sánh với Khung hình gốc bên cạnh; chưa ưng thì Thử lại / Sửa prompt (0 credit) rồi mới bấm Tiếp tục.</small>
             </div>
           )}
           {trJob && (

@@ -435,8 +435,8 @@ export async function backgroundStats(src, { start = 0, dur = 0.4, includeTop = 
  */
 export async function colorMatchVideo(refVideo, src, dest, { includeTop = false, matchSaturation = false } = {}) {
   const refInfo = await probe(refVideo);
-  const ref = await backgroundStats(refVideo, { start: (refInfo.duration || 1) - 0.45, dur: 0.4, includeTop });
-  const cur = await backgroundStats(src, { start: 0.05, dur: 0.4, includeTop });
+  const ref = await backgroundStats(refVideo, { start: Math.max(0, (refInfo.duration || 1) - 0.55), dur: 0.5, includeTop });
+  const cur = await backgroundStats(src, { start: 0.05, dur: 0.5, includeTop });
   if (![ref.y, ref.u, ref.v, cur.y, cur.u, cur.v].every(Number.isFinite) || cur.y <= 0) {
     return { applied: false, ref, cur, reason: 'không đo được' };
   }
@@ -445,8 +445,8 @@ export async function colorMatchVideo(refVideo, src, dest, { includeTop = false,
   const ksat = (matchSaturation && Number.isFinite(ref.sat) && Number.isFinite(cur.sat) && cur.sat > 2)
     ? clamp(ref.sat / cur.sat, 0.85, 1.18)
     : 1;
-  const du = clamp(ref.u - ((cur.u - 128) * ksat + 128), -14, 14);
-  const dv = clamp(ref.v - ((cur.v - 128) * ksat + 128), -14, 14);
+  const du = clamp(ref.u - ((cur.u - 128) * ksat + 128), -18, 18);
+  const dv = clamp(ref.v - ((cur.v - 128) * ksat + 128), -18, 18);
   if (Math.abs(ky - 1) < 0.015 && Math.abs(du) < 1.5 && Math.abs(dv) < 1.5 && Math.abs(ksat - 1) < 0.03) {
     return { applied: false, ky, du, dv, ksat, ref, cur, reason: 'đã khớp' };
   }

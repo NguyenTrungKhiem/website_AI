@@ -729,6 +729,10 @@ async function generateOnPage({ settings, prompt, video, images = [], outputFile
     const durLabel = settings.flowDuration ? ` · ${settings.flowDuration}` : '';
     log(kind === 'image' ? `Chọn Ảnh · ${imageModelName}${panelQuality ? ` (${panelQuality})` : ''}` : `Chọn Video · ${videoModelName}${durLabel}`);
     const credits = await configure(page, settings, kind, { hasVideo: !!video, imageQuality: panelQuality });
+    if (kind === 'video' && !dryRun && (settings.flowVideoAudio === 'mute' || settings.flowVideoAudio === 'sound')) {
+      const inlineAudio = await applyInlinePromptAudioPref(page, settings).catch((e) => `chưa chỉnh được thanh prompt (${e.message})`);
+      if (inlineAudio) log(`Âm thanh thanh prompt: ${inlineAudio}`);
+    }
 
     if (hasMentions) {
       log('Chèn prompt và liên kết thẻ mention @Image vào ảnh');
@@ -1327,6 +1331,121 @@ export async function preset({ model = 'Omni 1.1 Flash', duration = '10s', resol
     }
   })().finally(() => { presetRunning = null; });
   return presetRunning;
+}
+
+// Phân tích chiều công tắc âm thanh của Flow (thuần, dùng chung cho unit test & DOM automation):
+// - Công tắc phủ định ("without audio", "no audio", "mute", "không có âm thanh"...): checked=true nghĩa là ĐANG TẮT TIẾNG.
+// - Công tắc khẳng định ("generate audio", "audio", "sound", "music", "âm thanh"...): checked=true nghĩa là ĐANG CÓ TIẾNG.
+const INVERTED_AUDIO_LABEL_RE = /without audio|no audio|without sound|mute|không có âm thanh|không âm thanh|tắt tiếng/i;
+const POSITIVE_AUDIO_LABEL_RE = /\b(generate audio|include audio|with audio|audio|sound|music)\b|âm thanh|tạo âm thanh|tiếng/i;
+
+export function decideAudioSwitchAction({ label, checked, pref }) {
+  if (pref !== 'mute' && pref !== 'sound') {
+    return { known: false, needClick: false, wantChecked: null, polarity: null };
+  }
+  const text = String(label || '').trim();
+  let polarity = null;
+  let wantChecked = null;
+  if (INVERTED_AUDIO_LABEL_RE.test(text)) {
+    polarity = 'inverted';
+    wantChecked = pref === 'mute';
+  } else if (POSITIVE_AUDIO_LABEL_RE.test(text)) {
+    polarity = 'positive';
+    wantChecked = pref === 'sound';
+  } else {
+    return { known: false, needClick: false, wantChecked: null, polarity: null };
+  }
+  return { known: true, polarity, wantChecked, needClick: Boolean(checked) !== wantChecked };
+}
+
+// Bật/tắt công tắc âm thanh nằm NGAY TRÊN THANH PROMPT (cạnh nút "Video · 720p · Xs · x1" và nút gửi →),
+// hỗ trợ cả công tắc có chữ/aria-label lẫn công tắc icon music_off/music_note/volume_off/volume_up.
+async function applyInlinePromptAudioPref(page, settings) {
+  const pref = settings.flowVideoAudio;
+  if (pref !== 'mute' && pref !== 'sound') return null;
+  const label = pref === 'mute' ? 'không có âm thanh' : 'có âm thanh';
+
+  const info = await page.evaluate(() => {
+    for (const e of document.querySelectorAll('[data-vs-inline-audio]')) e.removeAttribute('data-vs-inline-audio');
+    const txt = (e) => (e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
+    const isVis = (e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const triggerBtn = [...document.querySelectorAll('button')].find((b) => /settings trigger/i.test(b.getAttribute('aria-label') || ''));
+    const startBtn = [...document.querySelectorAll('button')].find((b) => /start generation/i.test(b.getAttribute('aria-label') || ''));
+    const anchor = triggerBtn || startBtn;
+    const anchorRect = anchor?.getBoundingClientRect() || null;
+
+    const SEL = '[role="switch"], input[type="checkbox"], button[aria-checked], button[aria-pressed]';
+    const cands = [...document.querySelectorAll(SEL)].filter((e) => {
+      if (!isVis(e)) return false;
+      if (e.closest('[role="dialog"], [role="menu"], .cdk-overlay-pane')) return false;
+      if (!anchorRect) return true;
+      const r = e.getBoundingClientRect();
+      return Math.abs(r.top - anchorRect.top) < 120 && Math.abs(r.left - anchorRect.left) < 420;
+    });
+
+    const textHitRe = /without audio|no audio|without sound|mute|generate audio|include audio|with audio|audio|sound|music|không có âm thanh|không âm thanh|tắt tiếng|âm thanh|tạo âm thanh|tiếng/i;
+    const iconHitRe = /music_off|music_note|volume_off|volume_up|volume_mute|no_sound/i;
+
+    for (const e of cands) {
+      const by = e.getAttribute('aria-labelledby');
+      let name = [
+        e.getAttribute('aria-label') || '',
+        e.getAttribute('title') || '',
+        by ? txt(document.getElementById(by)) : '',
+      ].filter(Boolean).join(' ').trim();
+      const iconText = [...e.querySelectorAll('mat-icon, i, span')].map((n) => (n.textContent || '').trim()).join(' ');
+      if (!textHitRe.test(name)) {
+        for (let p = e.parentElement, i = 0; p && i < 2; p = p.parentElement, i++) {
+          if (p.querySelectorAll(SEL).length > 1) break;
+          const pt = txt(p);
+          if (pt && pt.length < 80 && textHitRe.test(pt)) { name = pt; break; }
+        }
+      }
+      const checked = e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-pressed') === 'true' || e.checked === true;
+      if (textHitRe.test(name)) {
+        e.setAttribute('data-vs-inline-audio', '1');
+        return { label: name, checked, source: 'label' };
+      }
+      if (iconHitRe.test(iconText)) {
+        const isOffIcon = /music_off|volume_off|volume_mute|no_sound/i.test(iconText);
+        // Với icon: nếu đang tắt tiếng (music_off/volume_off) thì coi như positive polarity với checked=false;
+        // nếu đang bật (music_note/volume_up) thì positive polarity với checked=true.
+        e.setAttribute('data-vs-inline-audio', '1');
+        return { label: 'audio', checked: !isOffIcon, source: `icon:${iconText.trim().slice(0, 24)}` };
+      }
+    }
+    return null;
+  });
+
+  if (!info) return null;
+  const action = decideAudioSwitchAction({ label: info.label, checked: info.checked, pref });
+  if (!action.known) return null;
+  if (!action.needClick) return `${label} (thanh prompt đã ${pref === 'mute' ? 'tắt' : 'bật'} sẵn)`;
+
+  await page.locator('[data-vs-inline-audio="1"]').click({ timeout: 5000 });
+  await sleep(400);
+  const after = await page.evaluate(() => {
+    const e = document.querySelector('[data-vs-inline-audio="1"]');
+    if (!e) return null;
+    const iconText = [...e.querySelectorAll('mat-icon, i, span')].map((n) => (n.textContent || '').trim()).join(' ');
+    const isOffIcon = /music_off|volume_off|volume_mute|no_sound/i.test(iconText);
+    const hasAudioIcon = /music_note|volume_up/i.test(iconText);
+    if (isOffIcon) return false;
+    if (hasAudioIcon) return true;
+    return e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-pressed') === 'true' || e.checked === true;
+  });
+  if (info.source.startsWith('icon:')) {
+    const wantAudioOn = pref === 'sound';
+    if (after !== null && after !== wantAudioOn) {
+      throw new Error('Flow không đổi trạng thái công tắc âm thanh trên thanh prompt');
+    }
+  } else if (after !== null && after !== action.wantChecked) {
+    throw new Error('Flow không đổi trạng thái công tắc âm thanh trên thanh prompt');
+  }
+  return `${label} (đã ${pref === 'mute' ? 'tắt' : 'bật'} công tắc trên thanh prompt)`;
 }
 
 // Bật/tắt công tắc "Return videos without audio" / "Trả về video không có âm thanh" trong bảng cài đặt dự án
