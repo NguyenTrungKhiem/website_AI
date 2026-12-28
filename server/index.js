@@ -63,6 +63,26 @@ import {
   removeShopeeHistoryItem,
 } from './shopeeShopCrawler.js';
 import { closeGeminiBrowser, geminiWebStatus, showGeminiWindow, DEFAULT_GEMINI_WEB_URL } from './geminiWeb.js';
+import {
+  fillDancePatchPrompt,
+  buildDanceDiffPrompt,
+  parseDanceDiffJson,
+  ensureSourceConcatVideo,
+  buildCompareSheets,
+  buildZoomCompareSheet,
+  extractPatchGrids,
+  stitchPatchedVideo,
+} from './dancingPatch.js';
+import {
+  listVideoMotions,
+  importVideoMotionsBatch,
+  importVideoMotionFromFile,
+  applyMotionAnalysisResult,
+  recutMotionBackground,
+  requestReanalyzeMotion,
+  updateVideoMotion,
+  deleteVideoMotion,
+} from './videoMotions.js';
 import { chatgptWebStatus, showChatgptWindow, closeChatgptBrowser, DEFAULT_CHATGPT_WEB_URL } from './chatgptWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
@@ -177,7 +197,7 @@ app.get('/api/state', (req, res) => {
       merged: s.merged && { ...s.merged, url: mediaUrl(s.merged.path), thumbUrl: mediaUrl(s.merged.thumbPath) },
     })),
     clips: db.clips.map((c) => ({ ...c, url: mediaUrl(c.path), thumbUrl: mediaUrl(c.thumbPath) })),
-    assets: db.assets.map((a) => ({ ...a, url: mediaUrl(a.path) })),
+    assets: db.assets.map((a) => ({ ...a, url: bustMedia(a.path, a.updatedAt) })),
     jobs: db.jobs.map(viewJob),
     audios: db.audios.map((a) => ({ ...a, url: mediaUrl(a.path) })),
     merges: db.merges.map((m) => ({
@@ -190,6 +210,8 @@ app.get('/api/state', (req, res) => {
     posts: db.posts,
     shopBatches: db.shopBatches || [],
     fbConcepts: listFbConcepts(),
+    videoMotions: listVideoMotions(),
+    chatgptExtensionPath: path.resolve(import.meta.dirname, '../extensions/chatgpt-helper'),
     bgRotation: db.bgRotation || {},
     shopeeHistoryCount: (db.shopeeHistory || []).length,
     codeIndex: getCodeIndex(),
@@ -1280,7 +1302,50 @@ app.get('/api/chatgpt-helper/tasks', extCors, wrap(async (_req, res) => {
     })
     .filter(Boolean);
 
-  res.json({ ok: true, jobs, concepts, totalPending: jobs.length + concepts.length });
+  const motions = (db.videoMotions || [])
+    .filter((m) => m.analysisStatus === 'chatgpt-helper:pending')
+    .slice()
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    .map((m) => {
+      const validSheets = (m.sheetPaths || []).filter((p) => p && fs.existsSync(p));
+      if (!validSheets.length) return null;
+      return {
+        id: m.id,
+        kind: 'video_motion_analysis',
+        gender: m.gender,
+        label: `Phân tích Chuyển động (${m.gender === 'male' ? 'Nam' : 'Nữ'}): ${m.title || m.id}`,
+        prompt: m.analysisPrompt || '',
+        inputCount: validSheets.length,
+        files: validSheets.map((p, idx) => ({
+          index: idx + 1,
+          name: `contact_sheet_${String(idx + 1).padStart(2, '0')}.png`,
+          url: mediaUrl(p),
+        })),
+      };
+    })
+    .filter(Boolean);
+
+  const dancePatches = (db.runs || [])
+    .filter((r) => r.dancePatch?.analysisStatus === 'chatgpt-helper:pending')
+    .filter((r) => Array.isArray(r.dancePatch?.compareSheetPaths) && r.dancePatch.compareSheetPaths.some((p) => p && fs.existsSync(p)))
+    .map((r) => {
+      const validSheets = r.dancePatch.compareSheetPaths.filter((p) => p && fs.existsSync(p));
+      const srcName = db.sources.find((s) => s.id === r.sourceId)?.name || r.id;
+      return {
+        id: r.id,
+        kind: 'dance_patch_diff',
+        label: `So sánh vá nhảy: ${srcName}`,
+        prompt: r.dancePatch.analysisPrompt || '',
+        inputCount: validSheets.length,
+        files: validSheets.map((p, idx) => ({
+          index: idx + 1,
+          name: `compare_sheet_${String(idx + 1).padStart(2, '0')}.jpg`,
+          url: mediaUrl(p),
+        })),
+      };
+    });
+
+  res.json({ ok: true, jobs, concepts, motions, dancePatches, totalPending: jobs.length + concepts.length + motions.length + dancePatches.length });
 }));
 
 app.options('/api/chatgpt-helper/jobs/:id/result', extCors);
@@ -1326,6 +1391,353 @@ app.post('/api/chatgpt-helper/concepts/:id/result', extCors, wrap(async (req, re
     modelLabel: req.body?.modelLabel || '6.3 Astra',
   });
   res.json({ ok: true, concept });
+}));
+
+app.options('/api/chatgpt-helper/video-motions/:id/result', extCors);
+app.post('/api/chatgpt-helper/video-motions/:id/result', extCors, wrap(async (req, res) => {
+  const motion = await applyMotionAnalysisResult(req.params.id, {
+    rawText: req.body?.rawText || '',
+    modelLabel: req.body?.modelLabel || 'ChatGPT Extension',
+  });
+  res.json({ ok: true, motion });
+}));
+
+function viewDancePatch(run) {
+  const dp = run.dancePatch || {};
+  const activeMerge = run.stages?.merge?.mergeId ? db.merges.find((m) => m.id === run.stages.merge.mergeId) : null;
+  const origMerge = dp.originalMergeId ? db.merges.find((m) => m.id === dp.originalMergeId) : activeMerge;
+  const patchedMerge = dp.patchedMergeId ? db.merges.find((m) => m.id === dp.patchedMergeId) : null;
+  const renderedMerge = origMerge || activeMerge;
+  const gridJobs = (dp.gridJobIds || [])
+    .map((jid, idx) => {
+      const j = db.jobs.find((x) => x.id === jid);
+      return j ? { index: idx, ...viewJob(j) } : null;
+    })
+    .filter(Boolean);
+  return {
+    runId: run.id,
+    sourceVideoUrl: dp.sourceConcatPath && fs.existsSync(dp.sourceConcatPath) ? mediaUrl(dp.sourceConcatPath) : null,
+    renderedVideoUrl: renderedMerge?.outputPath ? mediaUrl(renderedMerge.outputPath) : null,
+    originalMergeUrl: origMerge?.outputPath ? mediaUrl(origMerge.outputPath) : null,
+    patchedMergeUrl: patchedMerge?.outputPath ? mediaUrl(patchedMerge.outputPath) : null,
+    activePatched: Boolean(patchedMerge && activeMerge?.id === patchedMerge.id),
+    durationSec: dp.durationSec || renderedMerge?.duration || 0,
+    analysisStatus: dp.analysisStatus || 'idle',
+    analysisModel: dp.analysisModel || '',
+    summaryVi: dp.summaryVi || '',
+    compareSheetPaths: (dp.compareSheetPaths || []).filter((p) => p && fs.existsSync(p)),
+    compareSheetUrls: (dp.compareSheetPaths || []).filter((p) => p && fs.existsSync(p)).map((p) => mediaUrl(p)),
+    badSegments: Array.isArray(dp.badSegments) ? dp.badSegments : [],
+    patchPlan: dp.patchPlan
+      ? {
+          layout: dp.patchPlan.layout,
+          fps: dp.patchPlan.fps,
+          fadeDur: dp.patchPlan.fadeDur,
+          gridCount: dp.patchPlan.grids?.length || 0,
+          segmentCount: dp.patchPlan.segmentPlans?.length || 0,
+        }
+      : null,
+    gridJobs,
+    allGridsDone: gridJobs.length > 0 && gridJobs.every((j) => j.status === 'done'),
+    lastStitchNote: dp.lastStitchNote || '',
+  };
+}
+
+function applyDancePatchJsonToRun(run, rawText, modelLabel = 'ChatGPT Extension') {
+  const dp = (run.dancePatch ||= {});
+  const parsed = parseDanceDiffJson(rawText, { durationSec: dp.durationSec || 10 });
+  dp.badSegments = parsed.badSegments.map((s, i) => ({ id: `seg-${i}-${Date.now()}`, enabled: true, ...s }));
+  dp.summaryVi = parsed.summaryVi;
+  dp.analysisStatus = 'done';
+  dp.analysisModel = modelLabel;
+  dp.updatedAt = Date.now();
+  save();
+  return viewDancePatch(run);
+}
+
+app.options('/api/chatgpt-helper/dance-patches/:id/result', extCors);
+app.post('/api/chatgpt-helper/dance-patches/:id/result', extCors, wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const out = applyDancePatchJsonToRun(run, req.body?.rawText || '', req.body?.modelLabel || 'ChatGPT Extension');
+  res.json({ ok: true, dancePatch: out });
+}));
+
+app.get('/api/runs/:id/dance-patch', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const dp = (run.dancePatch ||= {});
+  const clips = (run.clipIds || []).map((id) => db.clips.find((c) => c.id === id)).filter(Boolean);
+  if ((!dp.sourceConcatPath || !fs.existsSync(dp.sourceConcatPath)) && clips.length) {
+    const workDir = path.join(DIRS.tmp, `dp-${run.id}`);
+    dp.sourceConcatPath = await ensureSourceConcatVideo({ clips, workDir });
+    save();
+  }
+  res.json(viewDancePatch(run));
+}));
+
+app.post('/api/runs/:id/dance-patch/analyze', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const dp = (run.dancePatch ||= {});
+  const activeMerge = run.stages?.merge?.mergeId ? db.merges.find((m) => m.id === run.stages.merge.mergeId) : null;
+  const origMerge = dp.originalMergeId ? db.merges.find((m) => m.id === dp.originalMergeId) : activeMerge;
+  if (!origMerge?.outputPath || !fs.existsSync(origMerge.outputPath)) {
+    throw new Error('Chưa có video V2V đã render để so sánh.');
+  }
+  const clips = (run.clipIds || []).map((id) => db.clips.find((c) => c.id === id)).filter(Boolean);
+  if (!clips.length) throw new Error('Không tìm thấy clip video gốc của lần chạy này.');
+
+  const workDir = path.join(DIRS.tmp, `dp-${run.id}`);
+  const sourceConcatPath = await ensureSourceConcatVideo({ clips, workDir });
+  const { sheetPaths, timestamps, durationSec } = await buildCompareSheets({
+    sourceVideoPath: sourceConcatPath,
+    renderedVideoPath: origMerge.outputPath,
+    workDir,
+    stepSec: Number(req.body?.stepSec) || 0.5,
+  });
+
+  const mode = req.body?.mode === 'agent' ? 'agent' : 'chatgpt-extension';
+  if (!dp.originalMergeId && activeMerge?.id) dp.originalMergeId = activeMerge.id;
+  dp.sourceConcatPath = sourceConcatPath;
+  dp.compareSheetPaths = sheetPaths;
+  dp.compareTimestamps = timestamps;
+  dp.durationSec = durationSec;
+  dp.analysisPrompt = buildDanceDiffPrompt({ durationSec, sheetCount: sheetPaths.length, timestamps });
+  dp.analysisStatus = mode === 'agent' ? 'agent:analyzing' : 'chatgpt-helper:pending';
+  dp.updatedAt = Date.now();
+  save();
+  res.json(viewDancePatch(run));
+}));
+
+app.post('/api/runs/:id/dance-patch/zoom', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const dp = (run.dancePatch ||= {});
+  const activeMerge = run.stages?.merge?.mergeId ? db.merges.find((m) => m.id === run.stages.merge.mergeId) : null;
+  const origMerge = dp.originalMergeId ? db.merges.find((m) => m.id === dp.originalMergeId) : activeMerge;
+  if (!origMerge?.outputPath || !fs.existsSync(origMerge.outputPath)) {
+    throw new Error('Chưa có video V2V đã render để phóng to so sánh.');
+  }
+  const clips = (run.clipIds || []).map((id) => db.clips.find((c) => c.id === id)).filter(Boolean);
+  const workDir = path.join(DIRS.tmp, `dp-${run.id}`);
+  if (!dp.sourceConcatPath || !fs.existsSync(dp.sourceConcatPath)) {
+    dp.sourceConcatPath = await ensureSourceConcatVideo({ clips, workDir });
+  }
+  const out = await buildZoomCompareSheet({
+    sourceVideoPath: dp.sourceConcatPath,
+    renderedVideoPath: origMerge.outputPath,
+    startSec: Number(req.body?.startSec) || 0,
+    endSec: Number(req.body?.endSec) || 1.5,
+    workDir,
+    stepSec: Number(req.body?.stepSec) || 0.2,
+  });
+  res.json({ ok: true, ...out, sheetUrl: mediaUrl(out.sheetPath) });
+}));
+
+app.post('/api/runs/:id/dance-patch/result', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const out = applyDancePatchJsonToRun(run, req.body?.rawText || '', req.body?.modelLabel || 'Dán JSON thủ công');
+  res.json({ ok: true, dancePatch: out });
+}));
+
+app.post('/api/runs/:id/dance-patch/prepare', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const dp = (run.dancePatch ||= {});
+  const activeMerge = run.stages?.merge?.mergeId ? db.merges.find((m) => m.id === run.stages.merge.mergeId) : null;
+  const origMerge = dp.originalMergeId ? db.merges.find((m) => m.id === dp.originalMergeId) : activeMerge;
+  if (!origMerge?.outputPath || !fs.existsSync(origMerge.outputPath)) {
+    throw new Error('Chưa có video V2V đã render.');
+  }
+  const clips = (run.clipIds || []).map((id) => db.clips.find((c) => c.id === id)).filter(Boolean);
+  const workDir = path.join(DIRS.tmp, `dp-${run.id}`);
+  if (!dp.sourceConcatPath || !fs.existsSync(dp.sourceConcatPath)) {
+    dp.sourceConcatPath = await ensureSourceConcatVideo({ clips, workDir });
+  }
+  const segments = Array.isArray(req.body?.segments) ? req.body.segments : dp.badSegments;
+  const layout = req.body?.layout || '2x2';
+  const fps = Number(req.body?.fps) || 10;
+  const fadeDur = Number(req.body?.fadeDur) || 0.08;
+
+  const plan = await extractPatchGrids({
+    sourceVideoPath: dp.sourceConcatPath,
+    renderedVideoPath: origMerge.outputPath,
+    segments,
+    workDir,
+    fps,
+    layout,
+    fadeDur,
+  });
+
+  if (!dp.originalMergeId && activeMerge?.id) dp.originalMergeId = activeMerge.id;
+  dp.badSegments = plan.segmentPlans.map((s, i) => ({
+    id: `seg-${i}-${Date.now()}`,
+    enabled: true,
+    startSec: s.startSec,
+    endSec: s.endSec,
+    reason: s.reason,
+  }));
+  dp.durationSec = plan.duration;
+  dp.patchPlan = plan;
+
+  const productAsset = run.inputs?.product ? db.assets.find((a) => a.id === run.inputs.product) : null;
+  const productPath = productAsset?.path && fs.existsSync(productAsset.path) ? productAsset.path : null;
+  const tpl = fillDancePatchPrompt(undefined, {
+    cols: plan.cols,
+    rows: plan.rows,
+    count: plan.perGrid,
+    hasProduct: Boolean(productPath),
+  });
+
+  const gridJobIds = plan.grids.map((g) => {
+    const job = createJob({
+      type: 'image',
+      imagePaths: [g.gridPath, g.preFramePath, ...(productPath ? [productPath] : [])],
+      template: tpl,
+      prompt: tpl,
+      videoLabel: `Vá nhảy lưới ${g.index + 1}/${plan.grids.length} (${g.startSec.toFixed(1)}–${g.endSec.toFixed(1)}s)`,
+      runId: run.id,
+      stage: 'dance-patch',
+      meta: { aspectRatio: plan.aspectRatio, imageQuality: '2K', stage: 'dance-patch-grid', gridIndex: g.index },
+    });
+    return job.id;
+  });
+
+  dp.gridJobIds = gridJobIds;
+  dp.updatedAt = Date.now();
+  save();
+  res.json(viewDancePatch(run));
+}));
+
+app.post('/api/runs/:id/dance-patch/stitch', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const dp = run.dancePatch;
+  if (!dp?.patchPlan || !Array.isArray(dp.gridJobIds) || !dp.gridJobIds.length) {
+    throw new Error('Chưa có lưới vá nào được tạo.');
+  }
+  const origMerge = db.merges.find((m) => m.id === (dp.originalMergeId || run.stages?.merge?.mergeId));
+  if (!origMerge?.outputPath || !fs.existsSync(origMerge.outputPath)) {
+    throw new Error('Không tìm thấy video V2V gốc để vá.');
+  }
+
+  const gridImagePathsByIndex = {};
+  const gridJobIds = dp.gridJobIds;
+  for (let i = 0; i < gridJobIds.length; i++) {
+    const j = db.jobs.find((x) => x.id === gridJobIds[i]);
+    if (!j || j.status !== 'done' || !j.outputPath || !fs.existsSync(j.outputPath)) {
+      throw new Error(`Lưới vá #${i + 1} chưa hoàn thành — chờ hoặc thử lại trước khi ghép.`);
+    }
+    gridImagePathsByIndex[i] = j.outputPath;
+  }
+
+  const workDir = path.join(DIRS.tmp, `dp-${run.id}`);
+  const newMergeId = newId();
+  const dest = path.join(DIRS.merged, `${newMergeId}.mp4`);
+  const smoothMode = req.body?.smoothMode === 'blend' ? 'blend' : 'mci';
+  const fadeDur = Number(req.body?.fadeDur) || dp.patchPlan.fadeDur || 0.08;
+
+  const stitched = await stitchPatchedVideo({
+    renderedVideoPath: origMerge.outputPath,
+    patchPlan: dp.patchPlan,
+    gridImagePathsByIndex,
+    workDir,
+    smoothMode,
+    fadeDur,
+    dest,
+  });
+
+  const thumbPath = path.join(DIRS.merged, `${newMergeId}.jpg`);
+  await thumbnail(dest, thumbPath).catch(() => {});
+
+  const srcName = db.sources.find((s) => s.id === run.sourceId)?.name?.replace(/\.[^.]+$/, '') || 'AI Dancing';
+  const patchedMerge = {
+    id: newMergeId,
+    name: `${srcName} – AI Dancing (Đã vá mượt ${stitched.patchedCount} đoạn)`,
+    jobIds: gridJobIds,
+    audioId: null,
+    audioMode: null,
+    offset: 0,
+    delayMs: 0,
+    runId: run.id,
+    watermarkMode: 'unblend',
+    watermarkRemoved: true,
+    keepOriginalAudio: false,
+    inputPaths: gridJobIds.map((_, i) => gridImagePathsByIndex[i]),
+    status: 'done',
+    error: null,
+    outputPath: dest,
+    thumbPath,
+    duration: stitched.duration,
+    createdAt: Date.now(),
+    finishedAt: Date.now(),
+  };
+  db.merges.unshift(patchedMerge);
+  if (!dp.originalMergeId) dp.originalMergeId = origMerge.id;
+  dp.patchedMergeId = newMergeId;
+  dp.lastStitchNote = `Đã vá mượt ${stitched.patchedCount} đoạn (${stitched.width}×${stitched.height} · ${stitched.fps}fps · ${smoothMode} · xfade ${fadeDur}s · ${stitched.duration.toFixed(1)}s).`;
+  if (run.stages?.merge) run.stages.merge.mergeId = newMergeId;
+  dp.updatedAt = Date.now();
+  save();
+  res.json(viewDancePatch(run));
+}));
+
+app.post('/api/runs/:id/dance-patch/restore', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const dp = run.dancePatch;
+  if (!dp) throw new Error('Chưa có dữ liệu vá cho lần chạy này.');
+  const usePatched = !!req.body?.usePatched;
+  const targetId = usePatched ? dp.patchedMergeId : dp.originalMergeId;
+  if (!targetId || !db.merges.some((m) => m.id === targetId)) {
+    throw new Error(usePatched ? 'Chưa có bản đã vá.' : 'Không tìm thấy bản V2V gốc.');
+  }
+  if (run.stages?.merge) {
+    run.stages.merge.mergeId = targetId;
+    save();
+  }
+  res.json(viewDancePatch(run));
+}));
+
+// ---------- Kho Chuyển Động Video Mẫu (TikTok / Facebook / MP4 local) ----------
+app.get('/api/video-motions', wrap(async (req, res) => {
+  res.json({ items: listVideoMotions(String(req.query?.gender || '').trim()) });
+}));
+app.post('/api/video-motions/import', wrap(async (req, res) => {
+  const out = await importVideoMotionsBatch({
+    urls: Array.isArray(req.body?.urls) ? req.body.urls : (req.body?.url ? [req.body.url] : []),
+    rawText: req.body?.rawText || '',
+    gender: req.body?.gender === 'male' ? 'male' : 'female',
+  });
+  res.json(out);
+}));
+app.post('/api/video-motions/upload', upload.single('file'), wrap(async (req, res) => {
+  if (!req.file) throw new Error('Chưa chọn file video (.mp4 / .mov / .webm)');
+  try {
+    const motion = await importVideoMotionFromFile({
+      tempPath: req.file.path,
+      originalName: req.file.originalname || 'video.mp4',
+      gender: req.body?.gender === 'male' ? 'male' : 'female',
+      sourceUrl: req.body?.sourceUrl || '',
+    });
+    res.json({ ok: true, motion });
+  } finally {
+    rm(req.file.path);
+  }
+}));
+app.post('/api/video-motions/:id/reanalyze', wrap(async (req, res) => {
+  res.json({ ok: true, motion: requestReanalyzeMotion(req.params.id) });
+}));
+app.post('/api/video-motions/:id/manual-json', wrap(async (req, res) => {
+  const motion = await applyMotionAnalysisResult(req.params.id, {
+    rawText: req.body?.rawText || '',
+    modelLabel: req.body?.modelLabel || 'ChatGPT (dán thủ công)',
+  });
+  res.json({ ok: true, motion });
+}));
+app.post('/api/video-motions/:id/recut-bg', wrap(async (req, res) => {
+  const motion = await recutMotionBackground(req.params.id, req.body?.sec);
+  res.json({ ok: true, motion });
+}));
+app.patch('/api/video-motions/:id', wrap(async (req, res) => {
+  res.json({ ok: true, motion: updateVideoMotion(req.params.id, req.body || {}) });
+}));
+app.delete('/api/video-motions/:id', wrap(async (req, res) => {
+  res.json(deleteVideoMotion(req.params.id));
 }));
 app.post('/api/shop-batch/create', wrap(async (req, res) => {
   res.json(await createShopBatch(req.body || {}));

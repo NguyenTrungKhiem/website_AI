@@ -12,10 +12,11 @@ IDENTITY_FUSION (MULTI-VIEW): Using 3D skeletal motion transfer.
 5. SILENT_WORKFLOW: Ignore all audio data. No lip-sync or speech editing.
 
 STRICT MOTION LOCK: Maintain 100% original skeletal movement. Zero spatial distortion. Keep limb and torso trajectories identical to source.
-FINAL_OBJECTIVE: Force the source body to wear the reference outfit and the reference face. The face MUST look like the photo, but the dance MUST be identical to the source.
+STRICT KOL/KOC BODY LOCK: Keep 1:1 the exact real body proportions, height, build, shoulders, bust/chest, waist, hips, thighs and head-to-body ratio of the reference KOL/KOC in image 1 in every frame; never slim, flatten, shrink, bulk up or copy the source video body's physique.
+FINAL_OBJECTIVE: Transfer only the source movement onto the reference KOL/KOC's exact face and real body from image 1, wearing the reference outfit. The face, body proportions and outfit MUST match the reference photos while the motion matches the source.
 {prompt}`;
 
-export const DEFAULT_BACKGROUND_TEMPLATE = `Keep the person, their motion, the product and the camera movement exactly the same as the input video.
+export const DEFAULT_BACKGROUND_TEMPLATE = `Keep the person, their exact body proportions and silhouette, their motion, the product and the camera movement exactly the same as the input video.
 Replace only the background and environment with the scene shown in the reference image, with matching lighting, shadows and perspective so it looks naturally filmed there.
 {prompt}`;
 
@@ -44,6 +45,27 @@ export const DEFAULT_BACK_CLEAN_PROMPT = `Recreate a sharp, high-resolution prod
 Keep the exact same product seen from the back: same design, cut, color, pattern, fabric texture, print, logo, seams, zipper and back details. Do not redesign or alter it, and do NOT turn it around to its front.
 If the reference contains a person, mannequin, hands, hangers, or any other objects, text or props, remove them and show only the back view of the product by itself.
 Present it cleanly on a plain, neutral, evenly lit background, back view, fully visible, centered, with natural shadows and no cropping.`;
+
+// Câu khoá vóc dáng KOL/KOC 1:1 bắt buộc cho mọi job tạo ảnh / video có nhân vật.
+export const KOL_BODY_LOCK_CLAUSE = (ref = 'image 1') =>
+  `STRICT KOL/KOC BODY LOCK: Preserve 1:1 the exact real body proportions, stature, height, build, shoulder width, bust/chest, waist, hips, thigh/arm fullness, and head-to-body ratio of ${ref} in every frame; never slim, flatten, shrink, bulk up, elongate, reshape, or copy another person's body.`;
+
+export const KOL_BODY_LOCK_SAFE_CLAUSE = (ref = 'image 1') =>
+  `STRICT KOL/KOC BODY LOCK: Preserve 1:1 the exact natural body proportions, stature, height, shoulder width, waist-to-hip silhouette, limb proportions, and build of ${ref} in every frame; do not slim, flatten, shrink, bulk up, elongate, or reshape their natural build.`;
+
+const HAS_KOL_BODY_LOCK_RE = /STRICT KOL\/KOC BODY LOCK|BODY-PROPORTION LOCK|Keep (?:her|his|the model'?s) (?:exact )?(?:real )?body|keep (?:his|her) real body|exact natural body (?:shape|proportions|build)|never slim(?:med)?,? flatten|do not slim,? flatten|never slim, flatten, shrink|1:1 natural body proportions from image 1/i;
+
+/**
+ * Đảm bảo prompt luôn chứa quy tắc giữ nguyên vóc dáng KOL/KOC 1:1 (không nhân đôi nếu prompt đã có).
+ */
+export function ensureKolBodyLock(prompt, { useAtImage1 = false, policySafe = false } = {}) {
+  const base = String(prompt || '').trim();
+  if (!base) return base;
+  if (HAS_KOL_BODY_LOCK_RE.test(base)) return base;
+  const ref = useAtImage1 ? '@Image1' : 'image 1';
+  const clause = policySafe ? KOL_BODY_LOCK_SAFE_CLAUSE(ref) : KOL_BODY_LOCK_CLAUSE(ref);
+  return `${base}\n${clause}`;
+}
 
 export function fillTemplate(template, userPrompt) {
   const p = (userPrompt || '').trim();

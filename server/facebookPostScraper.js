@@ -782,6 +782,18 @@ async function downloadImageFile(urlStr, destPath) {
   return finalPath;
 }
 
+export async function withFbBrowserContext(fn, { minimized = true, url = `${FB_ORIGIN}/` } = {}) {
+  const runTask = async () => {
+    const ctx = await fbContext({ minimized, url });
+    if (!ctx) return { ok: false, reason: 'noBrowser', message: 'Không tìm thấy Chrome / Edge trên máy để mở Facebook.' };
+    const loggedIn = await hasFacebookLoginCookie(ctx);
+    return fn({ ctx, loggedIn });
+  };
+  const job = fbQueue.then(runTask, runTask);
+  fbQueue = job.then(() => {}, () => {});
+  return job;
+}
+
 /**
  * Thu thập trọn bộ ảnh gốc + metadata của 1 bài post Facebook và tải về thư mục `destDir`.
  */

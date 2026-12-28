@@ -4,6 +4,31 @@
 
 export const CAPTION_MODES = ['code', 'text', 'none'];
 export const captionModeOf = (options = {}) => (CAPTION_MODES.includes(options.captionMode) ? options.captionMode : 'code');
+// Kho Chuyển Động (lib:): mặc định KHÔNG chữ ('none') — người dùng bật Mã sản phẩm / Chữ tuỳ ý khi cần
+export const libCaptionModeOf = (options = {}) => (CAPTION_MODES.includes(options?.captionMode) ? options.captionMode : 'none');
+
+export const CAPTION_FONTS = {
+  serif: 'elegant serif',
+  sans: 'clean bold sans-serif',
+  script: 'delicate cursive script',
+  editorial: 'chic editorial high-contrast serif',
+};
+export const CAPTION_COLORS = {
+  white: 'white',
+  black: 'black',
+  cream: 'warm ivory cream',
+  gold: 'champagne gold',
+  red: 'deep burgundy red',
+  pink: 'soft pastel pink',
+};
+
+export function formatCaptionLine({ text, font = 'serif', color = 'white' } = {}) {
+  const clean = cleanCaptionText(text);
+  if (!clean) return null;
+  const fontEn = CAPTION_FONTS[font] || CAPTION_FONTS.serif;
+  const colorEn = CAPTION_COLORS[color] || CAPTION_COLORS.white;
+  return `Caption: small ${colorEn} ${fontEn} text "${clean}" at the top-center (clean subtle legibility shadow, no background box).`;
+}
 
 // Chữ tuỳ ý: 1 dòng, bỏ dấu nháy (prompt bọc chữ trong "…"), tối đa 40 ký tự. Giữ dấu tiếng Việt nếu người dùng gõ
 // (lưu ý: model video vẽ chữ có dấu hay sai — nên viết ngắn, không dấu nếu được).

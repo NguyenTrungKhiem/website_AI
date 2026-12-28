@@ -411,7 +411,7 @@ function syncRun(run) {
   const wf = WORKFLOWS[run.workflow];
   const mergeState = run.stages.merge;
   const merge = mergeState?.mergeId && db.merges.find((m) => m.id === mergeState.mergeId);
-  if (merge) {
+  if (merge && !wf?.customMergeSync) {
     const finalKey = wf?.finalStageKey ? wf.finalStageKey(run) : (run.options.replaceBackground ? 'replace' : 'motion');
     const current = run.clipIds.map((cid) => get(`${finalKey}:${cid}`)?.outputPath || null);
     const same = merge.inputPaths && current.every((p, i) => p && p === merge.inputPaths[i]);
@@ -779,6 +779,15 @@ export function viewRun(run) {
         }
       : null,
     merge: merge ? { id: merge.id, status: merge.status, url: mediaUrl(merge.outputPath), thumbUrl: mediaUrl(merge.thumbPath), error: merge.error } : null,
+    dancePatch: (run.dancePatch || run.workflow === 'dancing' || run.workflow === 'dancing-frames')
+      ? {
+          activePatched: Boolean(run.dancePatch?.patchedMergeId && merge?.id === run.dancePatch.patchedMergeId),
+          hasOriginal: Boolean(run.dancePatch?.originalMergeId),
+          hasPatched: Boolean(run.dancePatch?.patchedMergeId),
+          segmentCount: Array.isArray(run.dancePatch?.badSegments) ? run.dancePatch.badSegments.length : 0,
+          analysisStatus: run.dancePatch?.analysisStatus || null,
+        }
+      : null,
   };
 }
 

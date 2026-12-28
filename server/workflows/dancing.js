@@ -17,7 +17,7 @@ KEEP EXACTLY FROM THE SOURCE VIDEO, frame by frame, for its full duration:
 - The same dance: every movement, pose, gesture, step, turn and hair flip, with identical timing, speed and rhythm. Each output frame must match the source frame at the same moment. Do not add, skip, smooth out, slow down or speed up any movement.
 - The same body position and size in the frame, the same distance to the camera, and the same camera framing, angle, zoom and camera movement. If the camera is static in the source, keep it static.
 - The same background, room, lighting direction and color temperature. Do not change or clean up the background.
-- The same body proportions and silhouette as the dancer, so the movement fits naturally.
+- Do NOT copy the dancer's body build. Keep 1:1 the exact real body proportions, height, shoulders, bust/chest, waist, hips, thighs, build and head-to-body ratio of the KOL/KOC in image 1 in every frame; never slim, flatten, shrink, bulk up or reshape them.
 
 REPLACE:
 - The dancer's face, head and hair with the person in image 1. Match her face exactly: face shape, jawline, eyes, eyebrows, nose, lips, skin tone and hairstyle. Keep this same face consistent in every frame, including when she turns her head, moves fast or is partly in profile. The facial expression may follow the source naturally, but the identity must stay the same.
@@ -41,12 +41,14 @@ IDENTITY_FUSION (MULTI-VIEW): Using 3D skeletal motion transfer.
 4. IDENTITY_OVER_EXPRESSION: If there is a conflict, prioritize the static geometry of the reference face over the fluid expressions of the source.
 5. SILENT_WORKFLOW: Ignore all audio data. No lip-sync or speech editing.
 STRICT MOTION LOCK: Maintain 100% original skeletal movement. Zero spatial distortion. Keep limb and torso trajectories identical to source.
-FINAL_OBJECTIVE: Force the source body to wear the reference outfit and the reference face. The face MUST look like the photo, but the dance MUST be identical to the source video.`;
+STRICT KOL/KOC BODY LOCK: Keep 1:1 the exact real body proportions, height, build, shoulders, bust/chest, waist, hips, thighs and head-to-body ratio of the KOL/KOC in image 1 in every frame; never slim, flatten, shrink, bulk up or copy the source dancer's physique.
+FINAL_OBJECTIVE: Transfer only the source dance movement onto the exact face and real body of the KOL/KOC in image 1, wearing the reference outfit. The face, body proportions and outfit MUST match the reference photos while the dance MUST match the source video.`;
 
 export default {
   id: 'dancing',
   name: 'AI Dancing',
   icon: '💃',
+  tab: { group: 'dancing', label: '🎬 Flow V2V', title: 'AI Dancing' },
   description: 'Gửi thẳng [Ảnh model, Ảnh sản phẩm] + Video gốc lên Flow V2V (chọn qua lại 2 bản prompt cũ 26fdc9d / ca11089), tắt tiếng AI mặc định, cân màu FFmpeg liên hoàn & ghép âm thanh gốc.',
   finalStageKey: () => 'motion',
   inputs: [

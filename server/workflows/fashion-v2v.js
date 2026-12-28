@@ -5,13 +5,13 @@
 //   ảnh 1 vóc dáng 16:9 → ảnh 2 khuôn mặt → ảnh 3 sản phẩm → ảnh 4 bối cảnh → video gốc.
 // Cuối cùng ghép các đoạn + chèn âm thanh gốc. Prompt mẫu do người dùng đưa; {inputs} điền tự động.
 
-const TURNAROUND_PROMPT = `HIGH-FASHION TURNAROUND: A professional character turnaround sheet of the person from the reference image wearing the provided fashion item. Show front, side, and back views. Clean studio lighting, high-end commercial aesthetic, consistent character face and outfit details across all views.`;
+const TURNAROUND_PROMPT = `HIGH-FASHION TURNAROUND: A professional character turnaround sheet of the person from the reference image wearing the provided fashion item. Show front, side, and back views. Clean studio lighting, high-end commercial aesthetic, consistent character face and outfit details across all views. STRICT KOL/KOC BODY LOCK: Preserve 1:1 the exact real body proportions, height, build, shoulders, bust/chest, waist, hips, thighs and head-to-body ratio from the reference model image in every view; never slim, flatten, shrink, bulk up, elongate or idealize their physique.`;
 
 const V2V_PROMPT = `Inputs, in order: {inputs}
 
 CINEMATIC FASHION V2V & ENVIRONMENT SWAP:
 1. GARMENT: Replace the outfit in the source video with the EXACT clothing shown in the reference images.
-2. IDENTITY: Maintain the person's face, hair, and motion from the original video perfectly.
+2. IDENTITY & BODY: Maintain the KOL/KOC's exact face, hair, and 1:1 real body proportions/silhouette (height, build, shoulders, bust/chest, waist, hips, thighs, head-to-body ratio) from image 1 and image 2 in every frame; never slim, flatten, shrink, bulk up or copy the source video person's body build. Keep the exact motion from the original video.
 3. ENVIRONMENT REPLACEMENT: Completely replace the video background with the scene from the background reference image. Sync lighting, shadows, and atmosphere to match the reference image environment.
 
 Style: Luxury fashion ad, crisp 4K details, smooth cinematic movement. Giữ nguyên hiệu ứng chuyển động của nhân vật. Chỉ thay đổi bối cảnh và hình nhân vật theo tham chiếu; các hình ảnh phải xuyên suốt video.`;

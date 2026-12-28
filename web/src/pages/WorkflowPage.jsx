@@ -2,7 +2,7 @@
 // nên thêm quy trình mới ở server/workflows là tự có trang riêng.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { AssetPicker, BackViewControl, CaptionModePicker, ConfirmButton, FileDrop, FlowImageModelBar, ImageZoom, JobCard, JobList, MAX_CAPTION_TEXT, PromptVersionPicker, SmartProductCodeField, cleanCaptionText, extractPrefixFromInput, fmt, isValidCode, normalizeCodeInput, useAction } from '../components.jsx';
+import { AssetPicker, BackViewControl, CAPTION_COLORS, CAPTION_FONTS, CaptionModePicker, ConfirmButton, FileDrop, FlowImageModelBar, ImageZoom, JobCard, JobList, MAX_CAPTION_TEXT, PromptVersionPicker, SmartProductCodeField, cleanCaptionText, extractPrefixFromInput, fmt, isValidCode, normalizeCodeInput, useAction } from '../components.jsx';
 import FashionSalesView from './FashionSalesView.jsx';
 import MaleOutfits, { emptyLook } from './MaleOutfits.jsx';
 import ModelOutfitsEditor, { emptyModelOutfit, validateModelOutfitsClient } from './ModelOutfitsEditor.jsx';
@@ -10,8 +10,10 @@ import SetPieces, { BOTTOM_LABELS } from './SetPieces.jsx';
 import SunoAudioPanel from './SunoAudioPanel.jsx';
 import ShopBatchPanel from './ShopBatchPanel.jsx';
 import FbConceptPanel from './FbConceptPanel.jsx';
+import VideoMotionLibraryPanel from './VideoMotionLibraryPanel.jsx';
 import ExternalImagesPanel from './ExternalImagesPanel.jsx';
 import TikTokSlidesModal from './TikTokSlidesModal.jsx';
+import DancingPatchModal from './DancingPatchModal.jsx';
 import { BADGE_FONTS, BADGE_FRAMES, BADGE_TONES, DEFAULT_BRAND_LOGO_POS, ensureBadgeFontLoaded, fontConfigOf, renderBadgeData, renderBadgePng, renderBrandTextData, renderBrandTextPng } from '../badgeRenderer.js';
 
 function initInputsForWorkflow(wf, saved = {}) {
@@ -130,8 +132,37 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   const selectedClips = clips.filter((c) => clipIds.includes(c.id));
   const perClip = wf.perClipInputs || [];
   const noVideo = !!wf.noVideo; // quy trình chỉ làm ảnh / video không cần video gốc
+  const selectedVideoMotion = useMemo(() => {
+    if (!wf.videoMotionMode) return null;
+    const mk = options?.motion;
+    if (typeof mk !== 'string' || !mk.startsWith('lib:')) return null;
+    const id = mk.slice(4);
+    return (state.videoMotions || []).find((m) => m.id === id && m.gender === wf.videoMotionMode.gender) || null;
+  }, [wf.videoMotionMode, options?.motion, state.videoMotions]);
+  const usingMotionAutoBg = Boolean(selectedVideoMotion && options.useMotionBackground !== false);
+  const isLibFemaleStructured = Boolean(wf.videoMotionMode?.gender === 'female' && Array.isArray(wf.videoMotionMode?.slots) && selectedVideoMotion);
+  const motionModelOutfits = useMemo(() => {
+    if (!isLibFemaleStructured) return [];
+    const list = Array.isArray(inputs.modelOutfits) && inputs.modelOutfits.length ? inputs.modelOutfits : [emptyModelOutfit()];
+    return list.slice(0, 3);
+  }, [isLibFemaleStructured, inputs.modelOutfits]);
+  const motionOutfitConfig = useMemo(() => (
+    isLibFemaleStructured
+      ? { key: 'modelOutfits', gender: 'female', slots: wf.videoMotionMode.slots, stylePresets: wf.videoMotionMode.stylePresets || [] }
+      : null
+  ), [isLibFemaleStructured, wf.videoMotionMode]);
   const isEmpty = (inp) => (inp.multiple ? !(inputs[inp.key]?.length) : !inputs[inp.key]);
-  const missing = wf.inputs.filter((i) => (i.required || i.requiredUi) && isEmpty(i)).map((i) => i.label);
+  const missing = wf.inputs.filter((i) => {
+    if (wf.videoMotionMode && i.key === 'background') return !usingMotionAutoBg && isEmpty(i);
+    if (isLibFemaleStructured && i.key === wf.codedInput) return false;
+    return (i.required || i.requiredUi) && isEmpty(i);
+  }).map((i) => i.label);
+  if (isLibFemaleStructured && motionOutfitConfig) {
+    for (const msg of validateModelOutfitsClient(motionOutfitConfig, motionModelOutfits, state.assets)) missing.push(msg);
+  }
+  if (selectedVideoMotion && selectedVideoMotion.analysisStatus !== 'done') {
+    missing.push('Chờ Extension ChatGPT phân tích xong chuyển động đang chọn');
+  }
   if (wf.sunoMode && (!options.audioId || !state.audios.some((a) => a.id === options.audioId))) {
     missing.push('File nhạc Suno (.mp3)');
   }
@@ -160,16 +191,18 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
     for (const msg of validateModelOutfitsClient(wf.modelOutfits, effectiveModelOutfits, state.assets)) missing.push(msg);
   }
   // Quy trình cần ảnh mặt sau cho từng trang phục: chưa chọn và cũng chưa có ảnh mặt sau tạo từ ảnh đó -> chưa chạy được
-  if (wf.backInput && wf.codedInput) {
+  // (bỏ qua khi dùng Kho Chuyển Động Nữ có Bộ trang phục thông minh — hệ thống tự tạo ảnh Look mặt sau 0 credit khi cần!)
+  if (wf.backInput && wf.codedInput && !isLibFemaleStructured && !(selectedVideoMotion && selectedVideoMotion.hasBackView === false)) {
     const backOf = (frontId) => inputs[wf.backInput]?.[frontId] || state.assets.find((a) => a.fromAssetId === frontId && (a.isBackView || /Mặt sau Flow/.test(a.name || '')))?.id;
     (inputs[wf.codedInput] || []).forEach((id, i) => { if (!backOf(id)) missing.push(`Mặt sau trang phục ${i + 1}`); });
   }
   // Tuỳ chọn đang chọn có ràng buộc riêng (vd. Chuyển động 3: ĐÚNG 2 trang phục, chỉ có bản 15s): giới hạn ô chọn trang phục,
   // báo thiếu / thừa, và chỉ cho chọn các thời lượng chuyển động đó có
   // Giá trị đang chọn của tuỳ chọn dạng danh sách; giá trị không còn trong danh sách (nháp cũ, vd. Chuyển động 5 đã chuyển
-  // sang tab Nam) thì về mặc định
+  // sang tab Nam) thì về mặc định. Riêng `motion = 'lib:<id>'` được giữ nguyên nếu mẫu còn trong kho.
   const choiceOf = (o) => {
     const v = options[o.key] ?? o.default;
+    if (o.key === 'motion' && typeof v === 'string' && v.startsWith('lib:') && selectedVideoMotion) return v;
     return o.options.some((x) => (typeof x === 'string' ? x : x.value) === v) ? v : o.default;
   };
   const validOptions = { ...options, ...Object.fromEntries(wf.options.filter((o) => Array.isArray(o.options)).map((o) => [o.key, choiceOf(o)])) };
@@ -186,10 +219,14 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
   const effectiveOptions = allowedDurations?.length && !allowedDurations.includes(validOptions.duration)
     ? { ...validOptions, duration: allowedDurations[0] }
     : validOptions;
-  // Chữ trên video = chữ tuỳ ý: bộ 1 phải có chữ (các bộ sau để trống thì dùng chữ của bộ trước)
-  const captionMode = wf.captionModes ? options.captionMode || 'code' : null;
+  // Chữ trên video: với Kho Chuyển Động (lib:) mặc định 'none' (Không chữ); chuyển động cũ mặc định 'code' (Mã sản phẩm)
+  const isLibMotion = typeof validOptions.motion === 'string' && validOptions.motion.startsWith('lib:');
+  const captionMode = wf.captionModes ? (options.captionMode || (isLibMotion ? 'none' : 'code')) : null;
+  const captionFont = options.captionFont || 'serif';
+  const captionColor = options.captionColor || 'white';
   const firstOutfit = wf.codedInput && inputs[wf.codedInput]?.[0];
-  if (captionMode === 'text' && firstOutfit && !cleanCaptionText(options.captionTexts?.[firstOutfit]).trim()) missing.push('Chữ trên video (bộ 1)');
+  if (isLibFemaleStructured && captionMode === 'text' && !cleanCaptionText(motionModelOutfits[0]?.text).trim()) missing.push('Chữ trên video (Bộ #1)');
+  else if (!isLibFemaleStructured && captionMode === 'text' && firstOutfit && !cleanCaptionText(options.captionTexts?.[firstOutfit]).trim()) missing.push('Chữ trên video (bộ 1)');
   // Quy trình có khối outfit nhiều món (tab Nam): inputs[key] = [{ items, style, main, text }], luôn có ít nhất 1 outfit
   const looksKey = wf.outfitSets?.key || null;
   const looks = looksKey ? (Array.isArray(inputs[looksKey]) && inputs[looksKey].length ? inputs[looksKey] : [emptyLook()]) : null;
@@ -214,10 +251,15 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
       const base = cleanOverride || inputs;
       const payloadInputs = modelOutfitsKey
         ? { ...base, [modelOutfitsKey]: cleanOverride?.[modelOutfitsKey] || effectiveModelOutfits }
-        : looksKey
-          ? { ...base, [looksKey]: looks }
-          : base;
-      const created = await api.createRun({ workflowId: wf.id, sourceId, clipIds, inputs: payloadInputs, clipInputs, options: effectiveOptions });
+        : isLibFemaleStructured
+          ? { ...base, modelOutfits: motionModelOutfits }
+          : looksKey
+            ? { ...base, [looksKey]: looks }
+            : base;
+      const payloadOptions = wf.captionModes
+        ? { ...effectiveOptions, captionMode, ...(captionMode !== 'none' ? { captionFont, captionColor } : {}) }
+        : effectiveOptions;
+      const created = await api.createRun({ workflowId: wf.id, sourceId, clipIds, inputs: payloadInputs, clipInputs, options: payloadOptions });
       await refresh();
       return created;
     });
@@ -322,6 +364,16 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
         )}
       </div>}
 
+      {wf.videoMotionMode && (
+        <VideoMotionLibraryPanel
+          gender={wf.videoMotionMode.gender}
+          state={state}
+          refresh={refresh}
+          options={effectiveOptions}
+          setOptions={setOptions}
+        />
+      )}
+
       <div className="card stack">
         <b>{noVideo ? '1' : '2'}. Ảnh tham chiếu</b>
         <div className="grid2">
@@ -330,6 +382,8 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
             const limited = rule && inp.key === wf.codedInput;
             // Chuyển động đồ bộ: ô trang phục thay bằng khối riêng (ô Áo, ô Quần / Váy, tách ảnh đồ bộ) ở ngay dưới
             if (limited && rule.set) return null;
+            // Khi dùng Kho Chuyển Động Nữ: thay ô chọn ảnh phẳng bằng khối Bộ trang phục thông minh (ModelOutfitsEditor)
+            if (isLibFemaleStructured && inp.key === wf.codedInput) return null;
             const max = limited ? Math.min(inp.max || rule.maxOutfits, rule.maxOutfits) : inp.max;
             // Chuyển động cần đúng món theo thứ tự (đồ bộ): ghi rõ ảnh 1 = áo, ảnh 2 = quần / váy
             const label = (limited ? inp.label.replace(/chọn \d+[–-]\d+/, `chọn ${ruleNeed}`) : inp.label)
@@ -380,9 +434,17 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
                     </div>
                   </div>
                 )}
+                {wf.videoMotionMode && inp.key === 'background' && usingMotionAutoBg && (
+                  <div className="bg-rotation-bar" style={{ background: 'rgba(99, 102, 241, 0.12)', borderColor: 'rgba(99, 102, 241, 0.35)' }}>
+                    <div className="small">
+                      ✨ Đang tự lấy bối cảnh từ video mẫu <b>«{selectedVideoMotion.title}»</b>
+                      {selectedVideoMotion.hasCleanedBg ? ' (đã cache nền sạch — 0 giây)' : ' (Flow tự xoá người 0 credit ở lần đầu)'}. Chọn ảnh khác bên dưới nếu muốn ghi đè.
+                    </div>
+                  </div>
+                )}
                 <AssetPicker
                   kind={inp.kind}
-                  label={label + (inp.required || inp.requiredUi ? ' *' : '')}
+                  label={label + ((inp.required || inp.requiredUi || (wf.videoMotionMode && inp.key === 'background' && !usingMotionAutoBg)) ? ' *' : '')}
                   assets={state.assets}
                   multiple={!!inp.multiple}
                   hide={inp.hideBackViews ? (a) => a.isBackView || /Mặt sau Flow/.test(a.name || '') : null}
@@ -407,7 +469,67 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
             refresh={refresh}
           />
         )}
-        {wf.codedInput && (inputs[wf.codedInput]?.length || 0) > 0 && (
+        {isLibFemaleStructured && motionOutfitConfig && (
+          <div className="stack" style={{ gap: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div className="small">
+                <b>👗 Bộ trang phục cho video (chọn 1–3 bộ)</b>
+                <span className="muted"> — thiếu món nào AI tự phối ở bước Ảnh Look (0 credit), giữ nguyên 1:1 mặt & vóc dáng KOL/KOC.</span>
+              </div>
+              {captionMode && (
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <CaptionModePicker
+                    value={captionMode}
+                    onChange={(m) => setOptions((s) => ({ ...s, captionMode: m }))}
+                  />
+                  {captionMode !== 'none' && (
+                    <>
+                      <select
+                        value={captionFont}
+                        onChange={(e) => setOptions((s) => ({ ...s, captionFont: e.target.value }))}
+                        title="Font chữ in trên video"
+                        style={{ padding: '4px 8px', fontSize: 12 }}
+                      >
+                        {CAPTION_FONTS.map((f) => <option key={f.value} value={f.value}>Font: {f.label}</option>)}
+                      </select>
+                      <select
+                        value={captionColor}
+                        onChange={(e) => setOptions((s) => ({ ...s, captionColor: e.target.value }))}
+                        title="Màu chữ in trên video"
+                        style={{ padding: '4px 8px', fontSize: 12 }}
+                      >
+                        {CAPTION_COLORS.map((c) => <option key={c.value} value={c.value}>Màu: {c.label}</option>)}
+                      </select>
+                      <span
+                        title="Xem trước màu chữ"
+                        style={{
+                          display: 'inline-block',
+                          width: 16,
+                          height: 16,
+                          borderRadius: 4,
+                          border: '1px solid rgba(255,255,255,0.35)',
+                          background: CAPTION_COLORS.find((c) => c.value === captionColor)?.swatch || '#ffffff',
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            <ModelOutfitsEditor
+              config={motionOutfitConfig}
+              value={motionModelOutfits}
+              captionMode={captionMode}
+              onChange={(v) => {
+                const next = Array.isArray(v) ? v.slice(0, 3) : [emptyModelOutfit()];
+                setInputs((s) => ({ ...s, modelOutfits: next }));
+              }}
+              state={state}
+              refresh={refresh}
+            />
+          </div>
+        )}
+        {!isLibFemaleStructured && wf.codedInput && (inputs[wf.codedInput]?.length || 0) > 0 && (
           <OutfitCodes
             ids={inputs[wf.codedInput]}
             backs={wf.backInput ? inputs[wf.backInput] || {} : null}
@@ -425,22 +547,56 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
           />
         )}
         {looks && (
-          <MaleOutfits
-            slots={wf.outfitSets.slots}
-            value={looks}
-            onChange={(v) => setInputs((st) => ({ ...st, [looksKey]: typeof v === 'function' ? v(st[looksKey]) : v }))}
-            modelId={inputs.model || null}
-            wfId={wf.id}
-            bag={rule ? (rule.bag ?? true) : true}
-            bagNote={rule?.bagNote || null}
-            motion={rule?.value || null}
-            backOutfits={rule?.backOutfits?.[rule?.dynamic ? 'auto' : effectiveOptions.duration]?.[looks.length] ?? null}
-            max={maxLooks}
-            captionMode={captionMode || 'code'}
-            onCaptionMode={(v) => setOptions((st) => ({ ...st, captionMode: v }))}
-            state={state}
-            refresh={refresh}
-          />
+          <div className="stack" style={{ gap: 8 }}>
+            {isLibMotion && captionMode && captionMode !== 'none' && (
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <small className="muted">Kiểu chữ in trên video:</small>
+                <select
+                  value={captionFont}
+                  onChange={(e) => setOptions((s) => ({ ...s, captionFont: e.target.value }))}
+                  title="Font chữ in trên video"
+                  style={{ padding: '4px 8px', fontSize: 12 }}
+                >
+                  {CAPTION_FONTS.map((f) => <option key={f.value} value={f.value}>Font: {f.label}</option>)}
+                </select>
+                <select
+                  value={captionColor}
+                  onChange={(e) => setOptions((s) => ({ ...s, captionColor: e.target.value }))}
+                  title="Màu chữ in trên video"
+                  style={{ padding: '4px 8px', fontSize: 12 }}
+                >
+                  {CAPTION_COLORS.map((c) => <option key={c.value} value={c.value}>Màu: {c.label}</option>)}
+                </select>
+                <span
+                  title="Xem trước màu chữ"
+                  style={{
+                    display: 'inline-block',
+                    width: 16,
+                    height: 16,
+                    borderRadius: 4,
+                    border: '1px solid rgba(255,255,255,0.35)',
+                    background: CAPTION_COLORS.find((c) => c.value === captionColor)?.swatch || '#ffffff',
+                  }}
+                />
+              </div>
+            )}
+            <MaleOutfits
+              slots={wf.outfitSets.slots}
+              value={looks}
+              onChange={(v) => setInputs((st) => ({ ...st, [looksKey]: typeof v === 'function' ? v(st[looksKey]) : v }))}
+              modelId={inputs.model || null}
+              wfId={wf.id}
+              bag={rule ? (rule.bag ?? true) : true}
+              bagNote={rule?.bagNote || null}
+              motion={rule?.value || null}
+              backOutfits={rule?.backOutfits?.[rule?.dynamic ? 'auto' : effectiveOptions.duration]?.[looks.length] ?? null}
+              max={maxLooks}
+              captionMode={captionMode || 'none'}
+              onCaptionMode={(v) => setOptions((st) => ({ ...st, captionMode: v }))}
+              state={state}
+              refresh={refresh}
+            />
+          </div>
         )}
         {wf.fbConceptMode && (
           <FbConceptPanel
@@ -534,6 +690,9 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
             );
           }
           // showFor: tuỳ chọn chỉ dùng cho một số lựa chọn của tuỳ chọn khác (vd. món dưới / màu quần gym chỉ cho Chuyển động 5 – đồ bộ)
+          if (o.key === 'useMotionBackground' && !selectedVideoMotion) return null;
+          if (o.key === 'introBaseOutfit' && !selectedVideoMotion) return null;
+          if (o.key === 'reviewLook' && !selectedVideoMotion) return null;
           if (o.showFor && !Object.entries(o.showFor).every(([k, vals]) => vals.includes(effectiveOptions[k]))) return null;
           if (o.inline) return null; // tuỳ chọn đã có nút chọn ngay ở khối khác (vd. "Món dưới là" trong khối Đồ bộ)
           // Tuỳ chọn dạng ô nhập chữ ngắn (type: 'text')
@@ -558,6 +717,9 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
               <span style={{ flex: '0 0 auto' }}>{o.label}</span>
               {/* tên chuyển động dài: ô chọn co theo khung, không đẩy cả trang tràn ngang */}
               <select style={{ flex: '1 1 0', minWidth: 0, maxWidth: '100%' }} value={effectiveOptions[o.key] ?? o.default ?? ''} onChange={(e) => setOptions((s) => ({ ...s, [o.key]: e.target.value }))}>
+                {o.key === 'motion' && selectedVideoMotion && (
+                  <option value={`lib:${selectedVideoMotion.id}`}>🎬 {selectedVideoMotion.title} (Kho mẫu)</option>
+                )}
                 {choices.map((opt) => {
                   const v = typeof opt === 'string' ? opt : opt.value;
                   return <option key={v} value={v}>{typeof opt === 'string' ? opt : opt.label}</option>;
@@ -2301,6 +2463,7 @@ const RUN_STATUS = { running: ['Đang chạy', 'blue'], paused: ['Chờ bạn ki
 function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoOpened = null }) {
   const [showJobs, setShowJobs] = useState(false);
   const [showProducts, setShowProducts] = useState(false); // bảng Mã & sản phẩm (Ảnh model mặc đồ / Ảnh ngoài)
+  const [showDancePatch, setShowDancePatch] = useState(false); // modal So sánh & Vá đoạn sai AI Dancing (0 credit)
   const [syncMs, setSyncMs] = useState(Number(r.options?.syncOffsetMs) || 0);
   useEffect(() => {
     setSyncMs(Number(r.options?.syncOffsetMs) || 0);
@@ -2616,6 +2779,17 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
           </button>
         )}
         {(r.status === 'running' || r.status === 'paused') && <button disabled={busy} onClick={() => act(() => api.cancelRun(r.id))}>⏹ Huỷ</button>}
+        {r.merge?.status === 'done' && (r.workflow === 'dancing' || r.workflow === 'dancing-frames') && (
+          <button
+            type="button"
+            className="small-btn"
+            style={{ background: r.dancePatch?.activePatched ? '#15803d' : '#7c3aed', color: '#fff', border: 'none', fontWeight: 600, padding: '6px 12px' }}
+            onClick={() => setShowDancePatch(true)}
+            title="So sánh song song Video Gốc vs Video V2V (Extension ChatGPT), gom đúng đoạn sai ra lưới 0 credit và ghép mượt 4 lớp không lag"
+          >
+            {r.dancePatch?.activePatched ? '✓ Đã vá mượt · Mở lại' : '🩹 So sánh & Vá đoạn sai (0 credit)'}
+          </button>
+        )}
         {r.merge?.status === 'done' && <button className="primary" onClick={() => go('publish', [r.merge.id])}>🚀 Đăng video →</button>}
         {r.merge?.status === 'done' && <button onClick={() => go('merge')}>Xem ở Ghép video</button>}
         {canProducts && (
@@ -2648,6 +2822,7 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
       {error && <div className="err">{error}</div>}
 
       {showJobs && <JobList jobs={jobs} refresh={refresh} />}
+      {showDancePatch && <DancingPatchModal run={r} refresh={refresh} onClose={() => setShowDancePatch(false)} />}
     </div>
   );
 }

@@ -373,6 +373,27 @@ export async function flowPage() {
   return page;
 }
 
+// Ưu tiên tab Flow đang hiển thị (visible) / đang mở trang chi tiết (/edit/) hoặc dự án (/project/)
+async function activeFlowPage() {
+  const b = await connect();
+  const ctx = b.contexts()[0];
+  const pages = ctx.pages().filter((p) => isFlowUrl(p.url()));
+  if (!pages.length) {
+    const page = await ctx.newPage();
+    await page.goto(withEn(FLOW_URL), { waitUntil: 'domcontentloaded' });
+    return page;
+  }
+  if (pages.length === 1) return pages[0];
+  const scored = await Promise.all(pages.map(async (p) => {
+    const url = p.url() || '';
+    const visible = await p.evaluate(() => document.visibilityState === 'visible').catch(() => false);
+    const score = (visible ? 100 : 0) + (url.includes('/edit/') ? 20 : 0) + (url.includes('/project/') ? 10 : 0);
+    return { p, score };
+  }));
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0].p;
+}
+
 export async function status() {
   if (!(await isRunning())) return { running: false, connected: false };
   try {
@@ -1537,6 +1558,7 @@ const tiles = (page) =>
       const v = e.querySelector('video');
       const im = e.querySelector('img');
       const icons = Array.from(e.querySelectorAll('mat-icon')).map((m) => m.textContent?.trim() || '').join(' ');
+      const r = e.getBoundingClientRect();
       return {
         i,
         key: label.trim(),
@@ -1545,6 +1567,7 @@ const tiles = (page) =>
         hasVideo: !!v || /video/i.test(im?.alt || ''),
         src: v?.getAttribute('src') || '',
         isrc: im?.getAttribute('src') || '',
+        rect: { top: r.top, left: r.left, width: r.width, height: r.height },
       };
     }),
   );
@@ -1652,7 +1675,154 @@ function tilesAboveAnchor(all, before) {
 }
 
 // File do web tải lên luôn tên "vs-…" -> không bao giờ là kết quả
-const isUploadTile = (t, names) => t.key.startsWith('vs-') || names.some((nm) => t.key.startsWith(nm));
+const isUploadTile = (t, names) => (t.key || '').startsWith('vs-') || names.some((nm) => (t.key || '').startsWith(nm));
+
+/**
+ * Chuẩn hoá URL media của Google Flow thành khoá nhận diện duy nhất để so khớp chống trùng:
+ * bỏ ?query, #hash và hậu tố kích thước ảnh =s512-rw / =s0 / =w1024…
+ */
+export function extractFlowMediaKey(urlStr) {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return '';
+  const noQuery = raw.split('?')[0].split('#')[0];
+  const stripped = noQuery.replace(/=(?:s|w|h)\d+[^/]*$/i, '');
+  const parts = stripped.split('/').filter(Boolean);
+  const tail = parts[parts.length - 1] || stripped;
+  return (tail.length >= 8 ? tail : stripped).toLowerCase();
+}
+
+/**
+ * Chọn ô kết quả phù hợp nhất từ lưới Flow:
+ *  - loại bỏ ô upload / lỗi / đang render / sai loại (ảnh vs video)
+ *  - sắp xếp theo vị trí hiển thị thực tế (trên cùng -> bên trái trước, dung sai cùng hàng 24px)
+ *  - bỏ qua các ô có media key đã được dùng bởi job khác trong cùng lần chạy (excludeKeys)
+ */
+export function pickBestFlowTile(allTiles, { kind = 'image', excludeKeys = new Set() } = {}) {
+  const rawExclude = excludeKeys instanceof Set ? [...excludeKeys] : [...(excludeKeys || [])];
+  const exclude = new Set(rawExclude.map((k) => extractFlowMediaKey(k) || String(k || '').toLowerCase()).filter(Boolean));
+  const isVideoTile = (t) => t.hasVideo || !!t.src || /play_circle|video/i.test(t.icons || '') || /play_circle|video/i.test(t.text || '');
+  const eligible = (allTiles || []).filter((t) =>
+    !isUploadTile(t, []) &&
+    !isFailed(t) &&
+    !isGenerating(t) &&
+    (kind === 'image' ? !isVideoTile(t) && /^https?:/.test(t.isrc || '') : isVideoTile(t))
+  );
+  const sorted = [...eligible].sort((a, b) => {
+    const hasA = a.rect && Number.isFinite(a.rect.top) && Number.isFinite(a.rect.left);
+    const hasB = b.rect && Number.isFinite(b.rect.top) && Number.isFinite(b.rect.left);
+    if (hasA && hasB) {
+      if (Math.abs(a.rect.top - b.rect.top) > 24) return a.rect.top - b.rect.top;
+      if (a.rect.left !== b.rect.left) return a.rect.left - b.rect.left;
+    }
+    return (a.i ?? 0) - (b.i ?? 0);
+  });
+  let skippedDuplicate = false;
+  for (const t of sorted) {
+    const rawSrc = kind === 'image' ? t.isrc : (t.src || t.isrc);
+    const key = extractFlowMediaKey(rawSrc);
+    if (key && exclude.has(key)) {
+      skippedDuplicate = true;
+      continue;
+    }
+    return { candidate: t, skippedDuplicate };
+  }
+  return { candidate: null, skippedDuplicate };
+}
+
+/**
+ * Chọn URL media đang mở ở màn hình Detail/Edit của Flow từ snapshot DOM:
+ * - Trên trang /edit/, Flow vẽ ảnh chính lên <canvas> nên URL thực nằm ở sidebar lịch sử (.history-step flow-tile-container.selected)
+ *   hoặc thanh thumbnail phía trên (.thumbnail-button.active).
+ * - Với ảnh: ưu tiên historySelectedSrc -> filmstripActiveSrc -> largeMediaSrc.
+ * - Với video: ưu tiên largeMediaSrc -> historySelectedSrc -> filmstripActiveSrc.
+ */
+export function pickDetailMediaFromSnapshot(snapshot, { kind = 'image', excludeKeys = new Set() } = {}) {
+  const { isEditUrl = false, historySelectedSrc = null, filmstripActiveSrc = null, largeMediaSrc = null, title = '' } = snapshot || {};
+  const ordered = kind === 'video'
+    ? [largeMediaSrc, historySelectedSrc, filmstripActiveSrc]
+    : [historySelectedSrc, filmstripActiveSrc, largeMediaSrc];
+  const src = ordered.find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))?.trim() || null;
+  if (!src) return { src: null, title: title || '', isEditUrl: !!isEditUrl, skippedDuplicate: false };
+  const rawExclude = excludeKeys instanceof Set ? [...excludeKeys] : [...(excludeKeys || [])];
+  const exclude = new Set(rawExclude.map((k) => extractFlowMediaKey(k) || String(k || '').toLowerCase()).filter(Boolean));
+  const key = extractFlowMediaKey(src);
+  if (key && exclude.has(key)) {
+    return { src: null, title: title || '', isEditUrl: !!isEditUrl, skippedDuplicate: true };
+  }
+  return { src, title: title || '', isEditUrl: !!isEditUrl, skippedDuplicate: false };
+}
+
+// Kiểm tra xem người dùng có đang mở thẳng 1 ảnh/video ở màn hình Detail/Edit của Flow không
+export async function detectOpenDetailMedia(page, kind = 'image', excludeKeys = new Set()) {
+  const url = page.url() || '';
+  const isEditUrl = /\/edit\//i.test(url);
+  const snapshot = await page.evaluate(({ targetKind, editMode }) => {
+    const sel = targetKind === 'image' ? 'img' : 'video';
+    const mediaHostRe = /flow\.google\.com\/asb\/|googleusercontent\.com|storage\.googleapis\.com/i;
+    const isVisible = (el) => {
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+    };
+    const readSrc = (el) => (el?.getAttribute('src') || el?.currentSrc || '').trim();
+
+    let historySelectedSrc = null;
+    let historyAlt = '';
+    if (editMode || document.querySelector('.history-step')) {
+      const histEls = Array.from(document.querySelectorAll(`.history-step flow-tile-container.selected ${sel}, flow-tile-container.selected ${sel}`));
+      const picked = histEls.find((el) => isVisible(el) && /^https?:\/\//i.test(readSrc(el)))
+        || histEls.find((el) => /^https?:\/\//i.test(readSrc(el)));
+      if (picked) {
+        historySelectedSrc = readSrc(picked);
+        historyAlt = (picked.getAttribute('alt') || picked.getAttribute('aria-label') || '').trim();
+      }
+    }
+
+    let filmstripActiveSrc = null;
+    let filmstripAlt = '';
+    if (editMode) {
+      const stripEls = Array.from(document.querySelectorAll(`.thumbnail-button.active ${sel}, [aria-selected="true"] ${sel}`));
+      const picked = stripEls.find((el) => {
+        const s = readSrc(el);
+        return /^https?:\/\//i.test(s) && mediaHostRe.test(s) && isVisible(el);
+      }) || stripEls.find((el) => {
+        const s = readSrc(el);
+        return /^https?:\/\//i.test(s) && mediaHostRe.test(s);
+      });
+      if (picked) {
+        filmstripActiveSrc = readSrc(picked);
+        filmstripAlt = (picked.getAttribute('alt') || picked.getAttribute('aria-label') || '').trim();
+      }
+    }
+
+    let largeMediaSrc = null;
+    let largeAlt = '';
+    const els = Array.from(document.querySelectorAll(sel));
+    const candidates = [];
+    for (const el of els) {
+      if (el.closest('flow-tile-container, [role="group"]:not(.filter-capsule):not([aria-label="Media filters"])')) {
+        if (!editMode) continue;
+      }
+      const src = readSrc(el);
+      if (!/^https?:\/\//i.test(src)) continue;
+      if (!isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 260 || r.height < 260) continue;
+      const area = r.width * r.height;
+      const alt = (el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim();
+      candidates.push({ src, alt, area });
+    }
+    candidates.sort((a, b) => b.area - a.area);
+    if (candidates[0]) {
+      largeMediaSrc = candidates[0].src;
+      largeAlt = candidates[0].alt;
+    }
+
+    const titleEl = document.querySelector('h1, [class*="title"], [class*="filename"]');
+    const title = (titleEl?.innerText || historyAlt || filmstripAlt || largeAlt || '').trim();
+    return { isEditUrl: editMode, historySelectedSrc, filmstripActiveSrc, largeMediaSrc, title };
+  }, { targetKind: kind, editMode: isEditUrl }).catch(() => ({ isEditUrl }));
+  return pickDetailMediaFromSnapshot(snapshot, { kind, excludeKeys });
+}
 
 /**
  * Chờ ô kết quả của lần tạo này: ô mới nhất trong số các ô xuất hiện trên mốc sau khi bấm tạo
@@ -1991,31 +2161,51 @@ export async function downloadViaMenu(page, tile, outputFile, qualityRe, timeout
  * hoặc người dùng tự tạo bằng tay trong cửa sổ Chrome. kind 'image': lấy ô ảnh (không phải video, không phải file tải lên);
  * imageQuality ('2K' | '4K'): tải bản phóng to qua menu Download như job ảnh thường.
  */
-export async function downloadLatestFromFlow(outputFile, kind = 'video', onResult = () => {}, { imageQuality = null, videoQuality = videoDownloadOf(), log = () => {} } = {}) {
+export async function downloadLatestFromFlow(outputFile, kind = 'video', onResult = () => {}, { imageQuality = null, videoQuality = videoDownloadOf(), log = () => {}, excludeFlowSrcs = [] } = {}) {
   return runFlowWithErrorShow(async () => {
-    const page = await flowPage();
+    const page = await activeFlowPage();
     await page.bringToFront();
+    const excludeKeys = new Set(
+      (excludeFlowSrcs || []).map((u) => extractFlowMediaKey(u)).filter(Boolean)
+    );
+    const curUrl = page.url() || '';
     // Cửa sổ Flow đang ở trang chủ (vd. vừa mở lại Chrome) thì chưa có lưới kết quả -> mở dự án dùng chung trước.
-    // Đang ở một dự án bất kỳ (kể cả dự án người dùng tự mở để tạo bằng tay) thì giữ nguyên.
-    if (!page.url().includes('/project/') && db.settings?.flowProjectUrl) {
+    // Đang ở /project/ hoặc /edit/ (kể cả dự án người dùng tự mở để chỉnh sửa/tạo bằng tay) thì giữ nguyên.
+    if (!curUrl.includes('/project/') && !curUrl.includes('/edit/') && db.settings?.flowProjectUrl) {
       await openProject(page, db.settings);
       await sleep(1500);
     }
+
+    // 1. Ưu tiên ảnh/video người dùng đang mở to ở màn hình Detail / Edit của Flow (không chặn trùng khi mở đích danh)
+    const detail = await detectOpenDetailMedia(page, kind);
+    if (detail.src) {
+      const directSrc = kind === 'image' ? (fullSizeFlowImageUrl(detail.src) || detail.src) : detail.src;
+      onResult(directSrc);
+      await fetchToFile(directSrc, outputFile);
+      if (kind === 'image' && imageQuality) {
+        const dims = readImageDimensions(outputFile);
+        if (!meetsImageQuality(dims, imageQuality)) {
+          log(`Ảnh lấy từ trang chi tiết có kích thước ${dims ? `${dims.width}×${dims.height}` : 'chưa rõ'} (bản gốc từ URL =s0)`);
+        }
+      }
+      return { outputFile, title: detail.title || 'Detail/Edit view', tileMedia: extractFlowMediaKey(directSrc) };
+    }
+
+    // 2. Quét lưới Flow theo thứ tự hiển thị (trên cùng -> trái qua phải), bỏ qua media đã dùng ở thẻ khác
     await scrollTilesTop(page);
     await sleep(600);
 
     const all = await tiles(page);
-    const isVideoTile = (t) => t.hasVideo || !!t.src || /play_circle|video/i.test(t.icons || '') || /play_circle|video/i.test(t.text || '');
-    const candidate = all.find((t) =>
-      !isUploadTile(t, []) &&
-      !isFailed(t) &&
-      !isGenerating(t) &&
-      (kind === 'image' ? !isVideoTile(t) && /^https?:/.test(t.isrc || '') : isVideoTile(t))
-    );
+    const { candidate, skippedDuplicate } = pickBestFlowTile(all, { kind, excludeKeys });
 
     if (!candidate) {
+      if (skippedDuplicate) {
+        throw new Error(kind === 'image'
+          ? 'Tất cả ảnh nhìn thấy trên lưới Flow đều đã được dùng cho thẻ khác trong lần chạy này (tránh lấy nhầm ảnh cũ). Hãy bấm mở to đúng ảnh MỚI bạn vừa tạo trên Flow rồi bấm "Lấy từ Flow" lại.'
+          : 'Tất cả video nhìn thấy trên lưới Flow đều đã được dùng cho thẻ khác trong lần chạy này. Hãy bấm mở to đúng video MỚI trên Flow rồi bấm "Lấy từ Flow" lại.');
+      }
       throw new Error(kind === 'image'
-        ? 'Không tìm thấy ảnh nào đã hoàn thành trên Flow. Hãy đảm bảo ảnh đã render xong trong cửa sổ Chrome (ô mới nhất ở đầu lưới).'
+        ? 'Không tìm thấy ảnh nào đã hoàn thành trên Flow. Hãy đảm bảo ảnh đã render xong trong cửa sổ Chrome (hoặc mở to ảnh cần lấy).'
         : 'Không tìm thấy video nào đã hoàn thành trên Flow. Hãy đảm bảo bạn đã render xong video trong cửa sổ Chrome.');
     }
 

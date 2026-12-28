@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { db, save, DIRS, newId } from './db.js';
-import { buildMotionPrompt, buildBackgroundPrompt, fillTemplate } from './prompts.js';
+import { buildMotionPrompt, buildBackgroundPrompt, ensureKolBodyLock, fillTemplate } from './prompts.js';
 import * as flow from './flow.js';
 import * as chatgptWeb from './chatgptWeb.js';
 import { thumbnail, imageThumb } from './ffmpeg.js';
@@ -156,8 +156,18 @@ export async function applyFlowVideoToJob(job) {
   const attemptN = Math.max(0, ...job.attempts.map((a) => a.n)) + 1;
   const outputFile = path.join(DIRS.outputs, `${job.type}-${job.id}-v${attemptN}.${isImage ? 'png' : 'mp4'}`);
   let flowSrc = null;
+  const excludeFlowSrcs = (() => {
+    if (!job.runId) return [];
+    const run = (db.runs || []).find((r) => r.id === job.runId);
+    const activeJobIds = run?.stages?._jobs ? new Set(Object.values(run.stages._jobs)) : null;
+    return db.jobs
+      .filter((j) => j.id !== job.id && j.runId === job.runId && j.outputPath && (!activeJobIds || activeJobIds.has(j.id)))
+      .map((j) => (j.attempts || []).find((a) => a.outputPath === j.outputPath)?.flowSrc)
+      .filter(Boolean);
+  })();
   const res = await flow.downloadLatestFromFlow(outputFile, isImage ? 'image' : 'video', (src) => { flowSrc = src; }, {
     imageQuality: isImage ? flow.resolveDownloadImageQuality({ jobQuality: job.meta?.imageQuality || null }) : null,
+    excludeFlowSrcs,
   });
   if (isImage) await maybeCleanGeminiImage(outputFile);
   const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
@@ -253,6 +263,30 @@ export function pump() {
   }
 }
 
+const NON_PERSON_PROMPT_RE = /remove every person|remove all people|remove the human subject|show only the main product|show only the back view of the garment|show only the back view of the item/i;
+
+function shouldApplyKolBodyLock(job, images, prompt) {
+  if (!job || !prompt) return false;
+  if (job.type === 'background') return false;
+  const m = job.meta || {};
+  if (m.cleanOf || m.backOf || m.renderBackOf || m.cleanBackOf || m.splitSet || m.stage === 'motion-bg-clean') return false;
+  if (job.stage === 'background') return false;
+  if (NON_PERSON_PROMPT_RE.test(prompt)) return false;
+  if (job.type === 'motion' || job.type === 'video') return true;
+  if (job.type === 'image') return Array.isArray(images) && images.length > 0;
+  return false;
+}
+
+function withKolBodyLock(job, images, prompt) {
+  if (!shouldApplyKolBodyLock(job, images, prompt)) return prompt;
+  const m = job.meta || {};
+  const isPolicySafe = m.imageEngine === 'chatgpt-manual' || m.imageEngine === 'chatgpt' || m.workflow === 'bikini-concept' || /bikini/i.test(job.videoLabel || '');
+  return ensureKolBodyLock(prompt, {
+    useAtImage1: /@Image1\b/i.test(prompt),
+    policySafe: isPolicySafe,
+  });
+}
+
 // Ghép prompt cuối cùng + danh sách ảnh (thứ tự cố định: model -> sản phẩm | bối cảnh)
 // + flowRefs: ảnh nào do Flow tạo thì kèm tên trên Flow để dùng lại ngay trong dự án
 function prepare(job) {
@@ -270,10 +304,10 @@ function prepare(job) {
       if (product) images.push(product);
       flowRefs = flowRefsOf(job.assets.model, job.assets.product);
     }
-    const prompt = buildMotionPrompt({
+    const prompt = withKolBodyLock(job, images, buildMotionPrompt({
       userPrompt: job.prompt, raw: job.rawPrompt,
       template: job.template || db.settings.motionTemplate,
-    });
+    }));
     return { images, prompt, flowRefs };
   }
   if (job.type === 'background') {
@@ -287,7 +321,8 @@ function prepare(job) {
   }
   // image
   for (const f of job.imagePaths || []) if (fs.existsSync(f)) images.push(f);
-  const prompt = job.rawPrompt || !job.template ? job.prompt : fillTemplate(job.template, job.prompt);
+  const rawPrompt = job.rawPrompt || !job.template ? job.prompt : fillTemplate(job.template, job.prompt);
+  const prompt = withKolBodyLock(job, images, rawPrompt);
   const flowRefs = Object.fromEntries(db.assets.filter((a) => a.flowTitle && images.includes(a.path)).map((a) => [a.path, a.flowTitle]));
   return { images, prompt, flowRefs };
 }

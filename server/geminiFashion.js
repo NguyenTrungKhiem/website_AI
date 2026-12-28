@@ -6,7 +6,7 @@ import { fetch } from 'undici';
 // TODAY'S OUTFIT, Technical Rule) là chuẩn và KHÔNG bao giờ bị sửa; prompt viết chung chung về trang phục ("the @Image2 outfit")
 // nên dùng được cho mọi sản phẩm. Khi "Phân tích Sản phẩm & Dựng 2 Prompt", Gemini CHỈ viết lại các câu Voice: "..." tiếng Việt
 // cho khớp sản phẩm và hành động của từng mốc; Voice: [Silent] giữ nguyên.
-export const DEFAULT_FASHION_SCENE1_TEMPLATE = `Setup (10s): Full 10s Korean KOC clip (Part 1), static camera, Vietnamese female voice with lip-sync, 20pt white serif title "TODAY'S OUTFIT" at top-center fifth. Strictly lock 100% facial features, head-to-body ratio, and physique to @Image1.
+export const DEFAULT_FASHION_SCENE1_TEMPLATE = `Setup (10s): Full 10s Korean KOC clip (Part 1), static camera, Vietnamese female voice with lip-sync, 20pt white serif title "TODAY'S OUTFIT" at top-center fifth. Strictly lock 100% facial features, head-to-body ratio, and physique to @Image1 (never slim, flatten, shrink, bulk up, or alter @Image1 real body proportions).
 Scene: Consistent background using @Image3.
 0.0-1.5s: The @Image1 model in initial clothes holds the @Image2 outfit with both hands, sways it side-to-side once, then presses it flat against her torso. Voice: "Lên dáng bộ đồ hôm nay nha!"
 1.5-3.0s: Instant match-cut transition as the outfit touches her body: the @Image1 model now wears the 1:1 @Image2 outfit (100% initial clothes removed, strictly preserving the exact unaltered design, colors, and fabric from @Image2), smiling and stroking the fabric. Voice: "Chất vải mềm mượt, lên dáng siêu tôn da."
@@ -23,7 +23,7 @@ export const DEFAULT_FASHION_SCENE2_TEMPLATE = `Setup (6s): Seamless continuatio
 Technical Rule: Zero camera movement, zero face morphing, and zero garment alteration. Strictly preserve 1:1 color palette, saturation, shadows, highlights, skin tone, and exact garment RGB hues from the attached starting frame with zero color drift, auto-exposure, or contrast shift across all 6.0s. Accurate Vietnamese lip-sync from 0.0-4.5s, silent action from 4.5-6.0s.`;
 
 // Trường hợp 3: Áo dài (2 phân cảnh 10s + 10s, cùng cơ chế với TH2: Cảnh 1 Thành phần -> khung cuối -> Cảnh 2 Khung hình bắt đầu).
-export const DEFAULT_FASHION_AODAI_SCENE1_TEMPLATE = `Setup (10s): Full 10s Korean KOC clip (Part 1), static camera, Vietnamese female voice with lip-sync, 20pt white serif title "TODAY'S OUTFIT" at top-center fifth. Strictly lock 100% facial features, head-to-body ratio, and physique to @Image1.
+export const DEFAULT_FASHION_AODAI_SCENE1_TEMPLATE = `Setup (10s): Full 10s Korean KOC clip (Part 1), static camera, Vietnamese female voice with lip-sync, 20pt white serif title "TODAY'S OUTFIT" at top-center fifth. Strictly lock 100% facial features, head-to-body ratio, and physique to @Image1 (never slim, flatten, shrink, bulk up, or alter @Image1 real body proportions).
 Scene: Consistent background using @Image3.
 0.0-1.5s: The @Image1 model in initial clothes holds a hanger with the @Image2 outfit in her right hand, sways it once, then presses it flat against her torso. Voice: "Lên dáng áo dài lụa đỏ nha!"
 1.5-3.8s: Instant match-cut transition as the outfit touches her body: the @Image1 model now wears the 1:1 @Image2 outfit (100% initial clothes removed, strictly preserving the exact unaltered design from @Image2), smiling and raising one hand to lightly touch her neckline and upper right chest area. Voice: "Lụa đỏ đô bóng mượt, cổ viền trắng đính nút hoa siêu xinh."

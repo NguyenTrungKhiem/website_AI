@@ -21,7 +21,7 @@ KEEP EXACTLY FROM THE SOURCE VIDEO, frame by frame, for its full duration:
 - The same movement: every pose, gesture, step, turn, walk and hair motion, with identical timing, speed and rhythm. Each output frame must match the source frame at the same moment. Do not add, skip, smooth out, slow down or speed up any movement.
 - The same body position and size in the frame, the same distance to the camera, and the same camera framing, angle, zoom and camera movement. If the camera is static in the source, keep it static.
 - The same background, room, lighting direction and color temperature. Do not change or clean up the background.
-- The same body proportions and silhouette as the person in the source, so the movement fits naturally.
+- STRICT KOL/KOC BODY LOCK: Do NOT copy the source person's body build. Preserve 1:1 the exact real body proportions, height, build, shoulders, bust/chest, waist, hips, thighs and head-to-body ratio of the KOL/KOC in image 1 in every frame; never slim, flatten, shrink, bulk up or reshape them.
 
 REPLACE:
 - The person's face, head and hair with the model in image 1. Match her face exactly: face shape, jawline, eyes, eyebrows, nose, lips, skin tone and hairstyle. {identity_rule} Keep this same face consistent in every frame, including when she turns her head, moves fast, is partly in profile or turns away and back. The facial expression may follow the source naturally, but the identity must never change.
@@ -35,7 +35,7 @@ DO NOT:
 
 Output: a photorealistic video with the same duration, aspect ratio and framing as the source video, looking like the model in image 1 performed exactly this shot wearing the given outfit — and looking like the very same person as in the other shots of this video.`;
 
-const REPLACE_PROMPT = `Keep the person, their motion, the outfit and the camera movement exactly the same as the input video.
+const REPLACE_PROMPT = `Keep the person, their exact body proportions and silhouette, their motion, the outfit and the camera movement exactly the same as the input video.
 Replace only the background and environment with the scene shown in the reference image, with matching lighting, shadows and perspective so it looks naturally filmed there.`;
 
 // Điền {inputs} / {identity_rule} / {outfit_rule} theo số ảnh thật sự gửi cho đoạn này

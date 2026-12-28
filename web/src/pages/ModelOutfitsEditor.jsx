@@ -7,7 +7,7 @@
 //   nhập 2, 3, 4 món -> AI giữ chính xác toàn bộ các món đã nhập.
 // - Công cụ sản xuất hàng loạt TikTok: ⚡ Nhập nhanh hàng loạt 1 chạm & 🧬 Ma trận Tự Phối Đồ (Mix & Match).
 import React, { useMemo, useState } from 'react';
-import { AssetPicker } from '../components.jsx';
+import { AssetPicker, MAX_CAPTION_TEXT, cleanCaptionText } from '../components.jsx';
 
 export const emptyModelOutfit = () => ({
   id: 'o' + Math.random().toString(36).slice(2, 7),
@@ -92,7 +92,7 @@ function summarizeOutfit(gender, items, slots, assets) {
   };
 }
 
-export default function ModelOutfitsEditor({ config, value, onChange, state, refresh, singleModeSlideCount = 0 }) {
+export default function ModelOutfitsEditor({ config, value, onChange, state, refresh, singleModeSlideCount = 0, captionMode = null }) {
   const gender = config?.gender === 'male' ? 'male' : (config?.gender === 'bikini' ? 'bikini' : 'female');
   const slots = config?.slots || [];
   const outfits = Array.isArray(value) && value.length ? value : [emptyModelOutfit()];
@@ -265,6 +265,11 @@ export default function ModelOutfitsEditor({ config, value, onChange, state, ref
             ? `Bộ đồ này sẽ được giữ nguyên thiết kế để ghép qua đủ ${singleModeSlideCount} góc chụp/tư thế · Giày${gender === 'female' ? ' & Túi' : ''} AI tự phối hợp bộ.`
             : <>Mỗi Bộ ra 1 ảnh 2K (0 credit). Nhập thiếu món AI tự phối phần còn thiếu <b>(KHÔNG tự thêm áo khoác)</b> · Giày{gender === 'female' ? ' & Túi' : ''} AI tự phối hợp bộ.</>}
         </small>
+        {captionMode === 'none' && (
+          <small style={{ color: 'var(--green)' }}>
+            🚫 Video mặc định KHÔNG in mã sản phẩm hay chữ nào lên khung hình.
+          </small>
+        )}
       </div>
 
       {/* Công cụ 1: ⚡ Nhập nhanh hàng loạt */}
@@ -517,6 +522,34 @@ export default function ModelOutfitsEditor({ config, value, onChange, state, ref
                   onChange={(e) => setOutfit(idx, { style: e.target.value })}
                 />
               </div>
+              {captionMode === 'text' && (
+                <div className="row" style={{ gap: 8, alignItems: 'center', marginTop: 6 }}>
+                  <small className="muted" style={{ whiteSpace: 'nowrap' }}>✏️ Chữ in trên video:</small>
+                  <input
+                    style={{ flex: 1, minWidth: 180 }}
+                    maxLength={MAX_CAPTION_TEXT}
+                    placeholder={idx === 0 ? 'VD: Đầm đỏ dự tiệc (tối đa 40 ký tự)' : 'Để trống sẽ dùng chữ của Bộ trước'}
+                    value={outfit.text || ''}
+                    onChange={(e) => setOutfit(idx, { text: cleanCaptionText(e.target.value) })}
+                  />
+                </div>
+              )}
+              {captionMode === 'code' && (() => {
+                const firstId = ['set', 'dress', 'top', 'bottom', 'jacket', 'bag'].map((k) => outfit.items?.[k]).find(Boolean);
+                const autoCode = firstId ? (assetOf(firstId)?.productCode || '') : '';
+                return (
+                  <div className="row" style={{ gap: 8, alignItems: 'center', marginTop: 6 }}>
+                    <small className="muted" style={{ whiteSpace: 'nowrap' }}>🏷️ Mã sản phẩm trên video:</small>
+                    <input
+                      style={{ flex: 1, minWidth: 160 }}
+                      maxLength={MAX_CAPTION_TEXT}
+                      placeholder={autoCode ? `Tự lấy từ ảnh: ${autoCode} (nhập để ghi đè)` : 'Để trống = tự cấp mã cho ảnh sản phẩm'}
+                      value={outfit.codeOverride || ''}
+                      onChange={(e) => setOutfit(idx, { codeOverride: cleanCaptionText(e.target.value) })}
+                    />
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

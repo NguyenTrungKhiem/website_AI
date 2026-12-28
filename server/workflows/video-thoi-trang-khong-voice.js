@@ -20,14 +20,238 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractLastFrame, removeCaptionBand, colorMatchVideo } from '../ffmpeg.js';
-import { DIRS, db, save } from '../db.js';
+import { DIRS, db, save, newId } from '../db.js';
 import { codeOfAsset, assignCode } from '../productCodes.js';
-import { captionModeOf, cleanCaptionText, NO_TEXT_RULE } from '../caption.js';
+import { captionModeOf, libCaptionModeOf, formatCaptionLine, cleanCaptionText, NO_TEXT_RULE } from '../caption.js';
 import { FASHION_MODELS } from './video-thoi-trang.js';
 import { describeSetGarments } from '../geminiFashion.js';
+import { findExistingCleanedBackground, saveCleanedBackground } from '../cleanedBackgrounds.js';
+import { getVideoMotion, ensureMotionRawBgAsset, snapshotVideoMotion } from '../videoMotions.js';
+import { compileMotionBeatsToPrompt, detectIntroHoldProduct } from '../videoMotionAnalyzer.js';
+import { SLOT_ORDER, MODEL_OUTFIT_SLOTS, STYLE_PRESETS, CLEAN_BACKGROUND_PROMPT, validateOutfitItems } from './anh-model-schema.js';
 
 const MAX_OUTFITS = 4;
+const MAX_LIB_OUTFITS = 3;
 const PART_SEC = 10;
+
+// ---- Ảnh Look studio (0 credit) dành riêng cho Kho Chuyển Động Video Mẫu (lib:<id>) ----
+// Khóa 1:1 mặt & vóc dáng thật của KOL/KOC nữ, tự phối món còn thiếu (chân váy lẻ -> thêm áo, áo lẻ -> thêm quần/váy,
+// KHÔNG thêm áo khoác khi để trống), để bước video chỉ việc mặc sẵn đúng ảnh Look hoàn chỉnh!
+const FEMALE_LOOK_BASE_STYLE = 'a polished modern Korean feminine fashion lookbook style that flatters this woman and matches the provided item(s)';
+const WARDROBE_LIB_WORN = `Wardrobe: use {MODEL} for face, hair and exact body only. From 0.0s to the final frame she ALREADY wears the complete outfit from {OUTFIT} (back view {BACK}) exactly as pictured — nothing added, removed, or swapped; ignore the plain grey studio background of the outfit reference photo(s).`;
+const WARDROBE_LIB_MULTI = `Wardrobe: use {MODEL} for face, hair and exact body only. She wears {WEAR}. Each is a complete outfit copied faithfully as pictured — nothing added, removed, or mixed between outfits; ignore the plain grey studio background of the outfit reference photo(s).`;
+
+const FEMALE_LOOK_BACK_PROMPT = `Photorealistic full-body women's fashion photo, vertical 9:16.
+Inputs: image 1 = the approved front-view studio photo of the woman wearing the complete outfit; any additional images = back view reference photo(s) of provided item(s).
+Show the EXACT SAME woman in the EXACT SAME complete outfit as image 1, photographed from directly behind (back view): exact same garments, shoes, accessories, colors, fabrics, fit, hairstyle and body proportions.
+STRICT KOL/KOC BODY LOCK: Preserve 1:1 her exact natural body proportions, height, build, shoulder width, waist, hips, and thigh/arm fullness from image 1; never slim, flatten, shrink, or reshape her silhouette.
+Plain light-grey seamless studio background, soft even lighting, full body from top of head to soles of shoes, sharp focus. One single photo, no collage, no text, no watermarks.`;
+
+const FEMALE_LOOK_INTRO_PROMPT = `Photorealistic full-body women's fashion photograph, vertical 9:16.
+Inputs, in exact order: image 1 = the woman reference (use her exact face, hair, real body proportions, and keep her exact default casual base outfit); image 2 = the empty background room/scene.
+Output ONE single natural photograph of this ONE woman (NOT a collage, NOT a turnaround sheet, NOT multiple views, no other people) standing naturally centered in the exact background scene from image 2, wearing her exact default casual base outfit from image 1.
+STRICT KOL/KOC BODY & IDENTITY LOCK: preserve 1:1 her exact face, eyes, eyebrows, nose, lips, skin tone, hairstyle, height, shoulder width, full bust volume, narrow defined waist, full rounded hips, natural thigh/arm/leg fullness, and head-to-body ratio from image 1. Never slim, flatten, shrink, bulk up, or reshape her body.
+SCENE LOCK: place her standing naturally on the floor with accurate scale relative to the furniture/room, realistic contact shadows, and matching lighting direction and color temperature. Keep the room, walls, furniture, decorations, camera angle and framing of image 2 100% unchanged.
+Natural poised standing pose facing the camera, gentle smile, hands relaxed. Sharp focus, no text, no logos, no watermarks.`;
+
+const FEMALE_LOOK_BACK_IN_SCENE_PROMPT = `Photorealistic full-body women's fashion photo, vertical 9:16.
+Inputs: image 1 = the approved front-view photo of the woman wearing the complete outfit standing inside the target room/scene; any additional images = back view reference photo(s) of provided item(s).
+Show the EXACT SAME woman in the EXACT SAME complete outfit standing in the EXACT SAME spot, room, furniture, walls, floor, lighting, color tone, camera angle and framing as image 1, turned 180 degrees away from the camera (back view): exact same garments, shoes, accessories, colors, fabrics, fit, hairstyle and body proportions.
+STRICT KOL/KOC BODY LOCK: Preserve 1:1 her exact natural body proportions, height, build, shoulder width, waist, hips, and thigh/arm fullness from image 1; never slim, flatten, shrink, or reshape her silhouette.
+Do NOT change the background scene, furniture, lighting, or camera framing. One single photo, no collage, no text, no watermarks.`;
+
+/**
+ * Xây dựng mảng ảnh đầu vào tối giản cho video Kho Chuyển Động (chỉ gửi ảnh đứng trong bối cảnh —
+ * KHÔNG gửi file sheet 3 góc kol-nu.png, KHÔNG gửi ảnh nền xám studio, KHÔNG gửi ảnh bối cảnh rời).
+ * Nếu có `introPath`, ảnh đầu tiên `@Image1` là Ảnh Neo mặc đồ mặc định trong căn phòng gốc.
+ */
+export function buildLibInSceneImages({ outfits = [], hasBackView = false, single = true, startFrame = null, introPath = null, productPaths = [] } = {}) {
+  const pairOf = (o) => (hasBackView && o.back && o.back !== o.front ? [o.front, o.back] : [o.front]);
+  const head = introPath
+    ? [introPath, ...(productPaths || []).filter((p) => p && p !== introPath)]
+    : [];
+  const p1 = [...head, ...pairOf(outfits[0])];
+  if (single) {
+    return { p1, p2: [] };
+  }
+  const rest = outfits.length > 1 ? outfits.slice(1) : outfits;
+  const p2 = [...rest.flatMap(pairOf), ...(startFrame ? [startFrame] : [])];
+  return { p1, p2 };
+}
+
+/**
+ * Dựng prompt video ngắn gọn, tự nhiên cho ảnh Look đã đứng sẵn trong bối cảnh.
+ * - Nếu có `introTag`: mở đầu từ Ảnh Neo mặc đồ mặc định (`@Image1`), nếu có `productTags` thì cầm đúng ảnh sản phẩm rời (`@Image2`) rồi match cut tức thì sang bộ đồ mới (`@Image3`, quay lưng `@Image4`).
+ * - Nếu không có `introTag`: bắt đầu thẳng từ `@Image1` (đã mặc sẵn bộ đồ bán hàng).
+ */
+export function buildLibInScenePrompt({
+  motion,
+  outfits = [],
+  duration = '10s',
+  captionMode = 'none',
+  captionFont = 'serif',
+  captionColor = 'white',
+  part = 'single',
+  startTag = null,
+  introTag = null,
+  productTags = [],
+} = {}) {
+  const sec = parseFloat(duration) || 10;
+  const first = outfits[0];
+  const outfitFrontTag = first?.p1?.front || (introTag ? (productTags.length ? `@Image${2 + productTags.length}` : '@Image2') : '@Image1');
+  const backTag = first?.p1?.back && first.p1.back !== outfitFrontTag ? first.p1.back : null;
+  const isPart2 = part === 'part2';
+  const introInfo = detectIntroHoldProduct(motion);
+  const k = introInfo.baseMax > 0 ? sec / introInfo.baseMax : 1;
+  const cutSec = introInfo.cutBeatIndex > 0
+    ? Math.max(0.5, Math.min(sec - 2, introInfo.rawCutSec * k))
+    : Math.min(2.0, Math.max(0.8, sec * 0.2));
+
+  let open;
+  if (isPart2) {
+    const wearDesc = outfits.slice(1).length
+      ? outfits.slice(1).map((o) => o.p2?.front).filter(Boolean).join(' and ')
+      : (first?.p2?.front || '@Image1');
+    open = `Silent ${duration} vertical 9:16 fashion video (Part 2 of 2)${startTag ? ` continuing smoothly from ${startTag}` : ''}. She wears the exact outfit(s), lighting, and room shown in ${wearDesc}. Keep her exact face, hair, real body proportions (never slim, flatten, shrink or reshape her body), lighting, fixed camera axis and room background unchanged in every frame (she moves freely closer to or farther from the camera as directed in the beats).`;
+  } else if (introTag && productTags.length > 0) {
+    const heldDesc = productTags.length > 1 ? productTags.join(' and ') : productTags[0];
+    open = `Silent ${duration} vertical 9:16 fashion try-on video starting directly from ${introTag} (the woman in her casual base outfit standing in the room). From 0.0-${fmtT(cutSec)}s, she holds up the exact garment shown in ${heldDesc} (matching its exact color, fabric, neckline, silhouette and length — never inventing a different item). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: she now wears the exact complete outfit shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''} Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${introTag} and ${outfitFrontTag} in every frame.`;
+  } else if (introTag) {
+    open = `Silent ${duration} vertical 9:16 fashion try-on video starting directly from ${introTag} (the woman in her casual base outfit standing in the room). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: she now wears the exact complete outfit shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''} Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${introTag} and ${outfitFrontTag} in every frame.`;
+  } else {
+    open = `Silent ${duration} vertical 9:16 fashion video starting directly from @Image1. Keep the exact same woman, face, hair, real body proportions (never slim, flatten, shrink or reshape her body), exact outfit, lighting, fixed camera axis and room background shown in @Image1 unchanged in every frame (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''}`;
+  }
+
+  const capLine = captionMode === 'none'
+    ? NO_TEXT_RULE
+    : (first?.caption ? formatCaptionLine({ text: first.caption, font: captionFont, color: captionColor }) : null);
+
+  const sourceKey = isPart2 ? 'part2' : (part === 'part1' ? 'part1' : 'beats');
+  const heldProductTag = (!isPart2 && productTags.length) ? productTags.join(' and ') : null;
+  const beats = compileMotionBeatsToPrompt({
+    motion,
+    targetSec: sec,
+    inScene: true,
+    gender: 'female',
+    source: sourceKey,
+    heldProductTag,
+    cutBeatIndex: (!isPart2 && introInfo.hasHoldIntro) ? introInfo.cutBeatIndex : -1,
+    vars: {
+      MODEL: 'the woman',
+      OUTFIT: isPart2 ? (outfits[1]?.p2?.front || first?.p2?.front || '@Image1') : outfitFrontTag,
+      BACK: isPart2 ? (outfits[1]?.p2?.back || first?.p2?.back || '@Image1') : (backTag || outfitFrontTag),
+      BG: `the exact room in ${introTag || '@Image1'}`,
+      CODE: first?.caption || '',
+    },
+  });
+
+  const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands and fingers, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(sec)}s${part === 'part1' ? '; it is the first frame of Part 2' : ''}.`;
+  return [open, capLine, beats, close].filter(Boolean).join('\n');
+}
+
+/**
+ * Dựng prompt tạo ảnh Look mặt trước (0 credit) cho KOL/KOC nữ từ Bộ trang phục có cấu trúc (modelOutfits).
+ * - `fromInSceneAnchor = true`: chỉnh sửa trực tiếp từ Ảnh Neo (`image 1` = KOL đã đứng trong bối cảnh) -> giữ nguyên mặt, dáng, căn phòng 100%, chỉ thay đồ.
+ * - `hasSceneBg = true`: ghép thẳng nhân vật đứng sẵn trong bối cảnh gốc (`image N` = nền sạch).
+ */
+export function buildFemaleLookPrompt({ items = {}, style = '', hasBag = false, hasSceneBg = false, fromInSceneAnchor = false } = {}) {
+  const presentSlots = SLOT_ORDER.filter((k) => items?.[k]);
+  const slotLabels = Object.fromEntries(MODEL_OUTFIT_SLOTS.female.map((s) => [s.key, s.label]));
+  const inputLines = [
+    fromInSceneAnchor
+      ? 'image 1 = the anchor photograph of the woman already standing in the exact target room (KEEP her exact face, hair, expression, exact 1:1 real body proportions, pose, position, floor shadows, room, furniture, lighting, camera angle and framing 100% unchanged — ONLY replace her base clothes with the target outfit below)'
+      : 'image 1 = the woman (identity and exact body-proportion reference only; ignore her old clothes)',
+  ];
+  presentSlots.forEach((slot, idx) => {
+    inputLines.push(`image ${idx + 2} = ${slotLabels[slot] || slot}`);
+  });
+  const bgNum = presentSlots.length + 2;
+  if (!fromInSceneAnchor && hasSceneBg) {
+    inputLines.push(`image ${bgNum} = the background scene to place her in (keep this exact room/location, furniture, walls, lighting, camera angle and framing 100% unchanged)`);
+  }
+
+  const garmentLines = presentSlots.map((slot, idx) => {
+    const imgNum = idx + 2;
+    switch (slot) {
+      case 'set':
+        return `- image ${imgNum} = COMPLETE MATCHING SET (top + skirt/trousers in one photo): reproduce BOTH pieces faithfully (exact colors, print, fabric, cut, fit, length).`;
+      case 'dress':
+        if (items.top) {
+          const topNum = 2 + presentSlots.indexOf('top');
+          return `- image ${imgNum} = SKIRT / LOWER PIECE: reproduce this exact skirt faithfully paired together with the top from image ${topNum}.`;
+        }
+        return `- image ${imgNum} = DRESS or STANDALONE SKIRT: if image ${imgNum} is a full dress/gown/jumpsuit, wear ONLY this exact dress from top to hem; if it is a standalone skirt (no upper garment attached), keep the skirt 100% exact and pair it with a stylish, flattering complementary women's top/blouse.`;
+      case 'top':
+        return `- image ${imgNum} = TOP (shirt/blouse/t-shirt/knit): reproduce this exact top faithfully (neckline, sleeves, color, fabric, cut, fit).`;
+      case 'bottom':
+        return `- image ${imgNum} = TROUSERS / PANTS / SHORTS: reproduce these exact bottoms faithfully (waist, silhouette, color, fabric, length).`;
+      case 'jacket':
+        return `- image ${imgNum} = OUTER JACKET / COAT: wear this exact jacket layered naturally open over the outfit so the inner piece remains clearly visible.`;
+      case 'bag':
+        return `- image ${imgNum} = HANDBAG / PURSE: carry this exact bag faithfully at her side/forearm/shoulder without obscuring garment details.`;
+      default:
+        return `- image ${imgNum} = GARMENT: reproduce faithfully.`;
+    }
+  });
+
+  const autoNotes = [];
+  if (!items.set) {
+    if (!items.top && !items.dress) {
+      autoNotes.push('- MISSING TOP (not provided): add a chic, flattering complementary women’s top/blouse that harmonizes cleanly with the provided bottoms.');
+    }
+    if (!items.bottom && !items.dress) {
+      autoNotes.push('- MISSING BOTTOM (not provided): add flattering matching trousers or a skirt that harmonizes cleanly with the provided top.');
+    }
+  }
+  autoNotes.push('- FOOTWEAR (AI-styled): add clean, flattering stylish women’s shoes/heels/sandals that match the outfit.');
+  if (items.jacket) {
+    autoNotes.push('- OUTERWEAR: keep the provided jacket/coat as the ONLY outer layer.');
+  } else {
+    autoNotes.push('- NO OUTERWEAR / NO JACKET (STRICT): do NOT add any jacket, blazer, cardigan, coat, or extra outer layer.');
+  }
+  if (!items.bag) {
+    if (hasBag) {
+      autoNotes.push('- HANDBAG (AI-styled): carry ONE small chic matching women’s handbag naturally at her side without blocking the outfit.');
+    } else {
+      autoNotes.push('- NO BAG: keep hands free with no handbag, tote, clutch, or backpack.');
+    }
+  }
+
+  return `Photorealistic full-body women's fashion lookbook photo, vertical 9:16.
+Inputs, in exact order: ${inputLines.join('; ')}.
+Output ONE single photo of this woman (not a collage, not multiple views, no other people) standing facing the camera, wearing one complete outfit.
+
+BODY & STATURE — STRICT 1:1 BODY-PROPORTION LOCK: preserve her exact natural body shape and hourglass proportions from image 1 faithfully — keep her exact full bust volume, narrow defined waist, full rounded hips, natural thigh/arm/leg fullness, shoulder width, and head-to-body ratio. Do NOT slim, flatten, shrink, bulk up, elongate, or reshape her into a generic skinny model.
+IDENTITY: her face, eyes, eyebrows, nose, lips, skin tone, and hairstyle match image 1 exactly.
+
+GIVEN GARMENTS (reproduce 100% faithfully):
+${garmentLines.join('\n')}
+
+AUTO-COMPLETION & RULES:
+${autoNotes.join('\n')}
+STYLE: ${String(style || '').trim() || FEMALE_LOOK_BASE_STYLE}.
+POSE: relaxed, poised straight-facing standing lookbook pose, slight weight shift on one leg, arms natural away from torso so the full outfit silhouette is clearly visible.
+SCENE: ${fromInSceneAnchor
+    ? 'SCENE & ANCHOR LOCK: keep the exact same room, walls, floor, furniture, decorations, lighting direction, color temperature, camera angle, framing, and her exact standing position and shadow from image 1 100% unchanged. Only replace her clothing, shoes (and optional handbag).'
+    : hasSceneBg
+      ? `place her standing naturally inside the exact background scene from image ${bgNum} with accurate scale relative to the furniture/room, realistic contact shadows on the floor, and matching lighting direction and warm/cool color tone so she looks genuinely photographed in this exact room. Keep the room, objects, walls, camera angle and framing 100% unchanged.`
+      : 'plain light-grey seamless studio background, soft even commercial lighting, subtle contact shadow under the shoes.'}
+FRAMING: whole body from top of head to soles of shoes, centred with comfortable breathing room top and bottom; eye-level camera, sharp focus.
+No text, logos, watermarks, captions, mannequins, or extra people. Natural hands and fingers.`;
+}
+
+const isLibLookRun = (run) =>
+  typeof run?.options?.motion === 'string' &&
+  run.options.motion.startsWith('lib:') &&
+  Array.isArray(run?.inputs?.modelOutfits) &&
+  run.inputs.modelOutfits.length > 0;
+
+const primaryAssetOfOutfit = (o) => {
+  for (const k of SLOT_ORDER) {
+    if (o?.items?.[k]) return o.items[k];
+  }
+  return null;
+};
 
 // Khoá bối cảnh: mọi cú nhảy cắt giữ đúng căn phòng / ánh sáng của {BG}, chỉ đổi dáng và cỡ khung hình (Chuyển động 4 từng tự đổi
 // sang phòng khác ở 1 mốc rồi quay lại).
@@ -388,14 +612,72 @@ export const MOTIONS = {
   },
 };
 export const SINGLE_DURATIONS = ['15s', '10s'];
-const isSingle = (run) => !!(MOTIONS[run.options.motion] || MOTIONS[DEFAULT_MOTION]).single;
+const DEFAULT_MOTION = 'motion1';
+
+function buildLibMotionDescriptor(snap, outfitCount = 1) {
+  const single = outfitCount <= 1;
+  const p10 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'beats' });
+  const p15 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 15, source: 'beats' });
+  const p1 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'part1' });
+  const p2 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'part2' });
+  return {
+    id: `lib:${snap.id}`,
+    name: `${snap.title || 'Chuyển động mẫu'} (Kho)`,
+    isLibrary: true,
+    hasBackView: Boolean(snap.hasBackView),
+    hasBag: Boolean(snap.hasBag),
+    single,
+    minOutfits: 1,
+    maxOutfits: MAX_OUTFITS,
+    cutAt: 3.0,
+    part1: '__lib_p1',
+    same: '__lib_p2',
+    segments: ['__lib_p2'],
+    durations: {
+      '10s': { prompt: '__lib_10s', cuts: [] },
+      '15s': { prompt: '__lib_15s', cuts: [] },
+    },
+    prompts: {
+      __lib_10s: { text: p10 },
+      __lib_15s: { text: p15 },
+      __lib_p1: { text: p1 },
+      __lib_p2: { text: p2 },
+    },
+  };
+}
+
+function resolveLibSnap(run) {
+  const key = run?.options?.motion;
+  if (typeof key !== 'string' || !key.startsWith('lib:')) return null;
+  if (run?.inputs?.motionSnapshot?.id === key.slice(4)) return run.inputs.motionSnapshot;
+  return getVideoMotion(key.slice(4));
+}
+
+const isSingle = (run) => {
+  const snap = resolveLibSnap(run);
+  if (snap) {
+    const cnt = Array.isArray(run?.inputs?.modelOutfits) && run.inputs.modelOutfits.length
+      ? run.inputs.modelOutfits.length
+      : (run?.inputs?.outfits?.length || 1);
+    return cnt <= 1;
+  }
+  return !!(MOTIONS[run.options.motion] || MOTIONS[DEFAULT_MOTION]).single;
+};
 // Thời lượng của chuyển động 1 phân cảnh: lựa chọn của người dùng nếu chuyển động đó có bản ấy, không thì bản đầu tiên nó có
 const singleDuration = (run) => {
   const own = Object.keys(motionOf(run).durations || {});
   return own.includes(run.options.duration) ? run.options.duration : own[0] || SINGLE_DURATIONS[0];
 };
-const DEFAULT_MOTION = 'motion1';
-const motionOf = (run) => MOTIONS[run.options.motion] || MOTIONS[DEFAULT_MOTION];
+const motionOf = (run) => {
+  const snap = resolveLibSnap(run);
+  if (snap) {
+    const cnt = Array.isArray(run?.inputs?.modelOutfits) && run.inputs.modelOutfits.length
+      ? run.inputs.modelOutfits.length
+      : (run?.inputs?.outfits?.length || 1);
+    return buildLibMotionDescriptor(snap, cnt);
+  }
+  return MOTIONS[run.options.motion] || MOTIONS[DEFAULT_MOTION];
+};
 // Số trang phục chuyển động yêu cầu: "đúng 2", "1", hoặc "1–4"
 const outfitCountError = (motion, n) => {
   const min = motion.minOutfits || 1;
@@ -455,7 +737,9 @@ export function buildSinglePrompt({ motion, prompt, outfit, outfits = outfit ? [
   const wardrobe = isSet
     ? fill((prompt('wardrobe_set1') || WARDROBE_SET1).trim(), vars)
     : multi
-    ? fill((prompt('wardrobe2') || WARDROBE_PART2).trim(), { ...vars, WEAR: outfits.map((o, i) => `${o.p1.front} (back ${o.p1.back}) at ${fmtT(cuts[i])}-${fmtT(endOf(i))}s`).join(', then ') })
+    ? fill((motion.isLibrary ? WARDROBE_LIB_MULTI : (prompt('wardrobe2') || WARDROBE_PART2)).trim(), { ...vars, WEAR: outfits.map((o, i) => `${o.p1.front} (back ${o.p1.back}) at ${fmtT(cuts[i])}-${fmtT(endOf(i))}s`).join(', then ') })
+    : motion.isLibrary
+      ? fill(WARDROBE_LIB_WORN, vars)
     : worn
       ? fill((motion.male ? prompt('wardrobe_male') || WARDROBE_MALE : prompt('wardrobe0') || WARDROBE_WORN).trim(), vars)
       : fill((prompt('wardrobe') || WARDROBE).trim(), vars);
@@ -568,8 +852,8 @@ export function buildPrompts({ motion, prompt, outfits, tags, captionMode = 'cod
   const part1 = [
     fill(setup, { ...v1, PART: 'Part 1 of 2' }),
     captionLine(first, captionMode),
-    fill((prompt('wardrobe') || WARDROBE).trim(), v1),
-    fill(prompt(motion.part1), v1),
+    fill((motion.isLibrary ? WARDROBE_LIB_WORN : (prompt('wardrobe') || WARDROBE)).trim(), v1),
+    fill(prompt(motion.part1) || motion.prompts?.[motion.part1]?.text || '', v1),
     `${rule} Clean match cut at ${fmtT(motion.cutAt ?? 3.5)}s; the last frame is the first frame of Part 2.`.trim(),
   ].filter(Boolean).join('\n');
 
@@ -582,13 +866,14 @@ export function buildPrompts({ motion, prompt, outfits, tags, captionMode = 'cod
   if (!rest.length) {
     ranges.push([0, PART_SEC, first.caption]);
     wear.push(`${first.p2.front} (back ${first.p2.back}) for the whole clip`);
-    blocks.push(rescaleBeats(prompt(motion.same), { offset: 0, slot: PART_SEC }, { ...v2, OUTFIT: first.p2.front, BACK: first.p2.back, CODE: first.caption || '' }));
+    blocks.push(rescaleBeats(prompt(motion.same) || motion.prompts?.[motion.same]?.text || '', { offset: 0, slot: PART_SEC }, { ...v2, OUTFIT: first.p2.front, BACK: first.p2.back, CODE: first.caption || '' }));
   } else {
     let t = 0;
     rest.forEach((o, i) => {
       ranges.push([t, t + slots[i], o.caption]);
       wear.push(`${o.p2.front} (back ${o.p2.back}) ${rest.length > 1 ? `at ${fmtT(t)}-${fmtT(t + slots[i])}s` : 'for the whole clip'}`);
-      blocks.push(rescaleBeats(prompt(motion.segments[i % motion.segments.length]), { offset: t, slot: slots[i] }, { ...v2, OUTFIT: o.p2.front, BACK: o.p2.back, CODE: o.caption || '' }));
+      const segKey = motion.segments[i % motion.segments.length];
+      blocks.push(rescaleBeats(prompt(segKey) || motion.prompts?.[segKey]?.text || '', { offset: t, slot: slots[i] }, { ...v2, OUTFIT: o.p2.front, BACK: o.p2.back, CODE: o.caption || '' }));
       t += slots[i];
     });
   }
@@ -601,7 +886,7 @@ export function buildPrompts({ motion, prompt, outfits, tags, captionMode = 'cod
       ? `Opens exactly on ${start} (last frame of Part 1: same pose, framing, background), then continues. ${start} is a pose reference only: any text in it must not appear.`
       : `Opens exactly on ${start} (last frame of Part 1: same pose, framing, background), then continues. ${start} is a pose reference only: any text in it belongs to Part 1 and must not appear; from the very first frame the caption reads "${ranges[0][2]}".`,
     noText ? null : captionRule(ranges),
-    fill((prompt('wardrobe2') || WARDROBE_PART2).trim(), { ...v2, WEAR: wear.join(', then ') }),
+    fill((motion.isLibrary ? WARDROBE_LIB_MULTI : (prompt('wardrobe2') || WARDROBE_PART2)).trim(), { ...v2, WEAR: wear.join(', then ') }),
     ...blocks,
     `${rule}${rest.length ? ` Clean match cuts at ${cuts}.` : ''} Sharp final frame at 10.0s.`.trim(),
   ].filter(Boolean).join('\n');
@@ -615,13 +900,20 @@ export default {
   noVideo: true,
   // Nhóm tab trên giao diện: các quy trình cùng `group` gom thành 1 mục menu (tên = title), trong trang có nút tab theo `label`
   tab: { group: 'khong-voice', label: '👩 Nữ', title: 'Video bán hàng thời trang không voice' },
+  videoMotionMode: { gender: 'female', slots: MODEL_OUTFIT_SLOTS.female, stylePresets: STYLE_PRESETS },
+  previewJobs: [
+    { prefix: 'background:', label: 'Bối cảnh sạch từ video mẫu (0 credit)' },
+    { prefix: 'look_intro:', label: 'Ảnh Neo KOL mặc đồ mặc định trong bối cảnh (0 credit)' },
+    { prefix: 'look:', label: 'Ảnh Look mặc trang phục trong bối cảnh (0 credit)' },
+    { prefix: 'look_back:', label: 'Ảnh Look mặt sau trong bối cảnh (0 credit)' },
+  ],
   codedInput: 'outfits', // input có mã sản phẩm theo từng ảnh (giao diện hiện ô sửa mã)
   // Giao diện cho chọn chữ trên video: mã sản phẩm / chữ tuỳ ý / không chữ (options.captionMode, options.captionTexts)
   captionModes: true,
   backInput: 'outfitBacks', // inputs.outfitBacks = { [ảnh mặt trước]: ảnh mặt sau } (giao diện chọn / tạo mặt sau cho từng bộ)
-  // Lần chạy chỉ dừng chờ duyệt ở chuyển động đồ bộ 2 phân cảnh (Chuyển động 5): duyệt phân cảnh 1 rồi mới tạo phân cảnh 2
-  reviewNote: 'Phân cảnh 1 (đoạn mặc quần / váy) đã xong — xem video ở thẻ "Phân cảnh 1" bên dưới. Chưa đúng thì bấm Thử lại trên thẻ đó (tạo lại phân cảnh 1) hoặc chọn bản khác. Ưng rồi bấm nút bên dưới để tạo phân cảnh 2 (bắt đầu tốn credit phân cảnh 2) và ghép — phân cảnh 2 tự được cân sáng / màu theo phân cảnh 1.',
-  resumeLabel: '▶ Cảnh 1 đã ưng: tạo phân cảnh 2 & ghép',
+  // Dừng chờ duyệt: (1) ảnh Look 0 credit khi dùng Kho Chuyển Động, hoặc (2) phân cảnh 1 của đồ bộ 2 phân cảnh
+  reviewNote: 'Hãy kiểm tra ảnh xem trước (hoặc Phân cảnh 1 nếu là Đồ bộ 2 phân cảnh) bên dưới. Chưa ưng thì bấm Thử lại hoặc chọn lần tạo khác ngay trên thẻ ảnh/video. Ưng rồi bấm nút Tiếp tục để render tiếp.',
+  resumeLabel: '▶ Đã ưng: tiếp tục tạo video',
   // Thẻ video của từng phân cảnh hiện ngay trong lần chạy (Thử lại -> thêm lần tạo 1, 2, 3… trên cùng thẻ, chọn bản tốt nhất)
   sceneJobs: [
     { key: 'video:part1', label: 'Phân cảnh 1 (hoặc cả video nếu 1 phân cảnh)', note: 'Đổi bản → cắt lại khung hình cuối, tạo lại Phân cảnh 2 và ghép lại.' },
@@ -631,9 +923,60 @@ export default {
   inputs: [
     { key: 'model', kind: 'model', label: 'Ảnh model (@Image1)', required: true },
     // hideBackViews: thư viện ở ô này không hiện ảnh mặt sau (chúng được chọn ở khối "Từng trang phục" bên dưới)
-    { key: 'outfits', kind: 'product', label: `Ảnh trang phục MẶT TRƯỚC (chọn 1–${MAX_OUTFITS} theo thứ tự mặc)`, required: true, multiple: true, max: MAX_OUTFITS, hideBackViews: true },
-    { key: 'background', kind: 'background', label: 'Ảnh bối cảnh', required: true },
+    { key: 'outfits', kind: 'product', label: `Ảnh trang phục MẶT TRƯỚC (chọn 1–${MAX_OUTFITS} theo thứ tự mặc)`, required: false, multiple: true, max: MAX_OUTFITS, hideBackViews: true },
+    { key: 'background', kind: 'background', label: 'Ảnh bối cảnh', required: false },
   ],
+  prepareInputs(inputs, options = {}) {
+    const hasAsset = (id) => typeof id === 'string' && db.assets.some((a) => a.id === id);
+    const motionKey = options?.motion;
+    const isLib = typeof motionKey === 'string' && motionKey.startsWith('lib:');
+    if (isLib) {
+      const m = getVideoMotion(motionKey.slice(4));
+      if (!m) throw new Error('Chuyển động đã chọn không còn trong kho.');
+      if (m.analysisStatus !== 'done') throw new Error('Chuyển động đang chờ Extension ChatGPT phân tích xong.');
+      const motionSnapshot = snapshotVideoMotion(m);
+
+      // Chuẩn hoá Bộ trang phục có cấu trúc (modelOutfits) — tự chuyển đổi từ inputs.outfits cũ nếu có
+      let modelOutfits = [];
+      if (Array.isArray(inputs?.modelOutfits) && inputs.modelOutfits.length) {
+        modelOutfits = inputs.modelOutfits.slice(0, MAX_LIB_OUTFITS).map((entry, idx) => {
+          const items = validateOutfitItems('female', entry?.items || entry || {}, hasAsset);
+          const id = String(entry?.id || `o${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || `o${idx + 1}`;
+          const style = String(entry?.style || '').trim().slice(0, 200);
+          const text = cleanCaptionText(entry?.text);
+          const codeOverride = cleanCaptionText(entry?.codeOverride);
+          return { id, items, ...(style ? { style } : {}), ...(text ? { text } : {}), ...(codeOverride ? { codeOverride } : {}) };
+        });
+      } else if (Array.isArray(inputs?.outfits) && inputs.outfits.length) {
+        const valid = inputs.outfits.filter(hasAsset).slice(0, MAX_LIB_OUTFITS);
+        modelOutfits = valid.map((assetId, idx) => ({ id: `o${idx + 1}`, items: { dress: assetId }, style: '' }));
+      }
+      if (!modelOutfits.length) throw new Error('Chọn ít nhất 1 bộ trang phục');
+      const primaryOutfits = modelOutfits.map(primaryAssetOfOutfit).filter(Boolean);
+
+      const extraBg = (!inputs?.background && options?.useMotionBackground !== false)
+        ? (() => {
+            const { rawAsset, cleanedAsset } = ensureMotionRawBgAsset(m);
+            return { background: cleanedAsset?.id || rawAsset.id, motionBgSourceId: m.id };
+          })()
+        : (() => {
+            if (!inputs?.background) throw new Error('Thiếu Ảnh bối cảnh');
+            return { motionBgSourceId: null };
+          })();
+      return {
+        modelOutfits,
+        outfits: primaryOutfits,
+        motionSnapshot,
+        ...extraBg,
+      };
+    }
+
+    // Chuyển động mặc định cũ (Chuyển động 1–5): giữ nguyên kiểm tra outfits & background
+    const validOutfits = (Array.isArray(inputs?.outfits) ? inputs.outfits : []).filter(hasAsset);
+    if (!validOutfits.length) throw new Error('Thiếu Ảnh trang phục MẶT TRƯỚC');
+    if (!inputs?.background) throw new Error('Thiếu Ảnh bối cảnh');
+    return {};
+  },
   prompts: {
     setup: { label: 'Phần mở đầu chung của mỗi phân cảnh ({PART}, {MODEL}, {BG})', text: SETUP },
     wardrobe: { label: 'Khoá trang phục – Part 1 / video 1 phân cảnh: sau match cut ({CUT}s) không còn đồ cũ của model ({OUTFIT}/{BACK})', text: WARDROBE },
@@ -668,11 +1011,175 @@ export default {
     },
     { key: 'shortsColor', type: 'text', label: 'Chuyển động 5 – màu quần short gym nữ lúc mở đầu', default: 'đỏ', placeholder: 'đỏ, đen, hồng, xám, navy…', maxLength: 30, showFor: { motion: ['motion5set'] } },
     { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0] },
+    { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: true },
+    { key: 'introBaseOutfit', label: 'Mở đầu mặc đồ mặc định (biến hình từ Ảnh Neo sang trang phục mới)', default: true },
+    { key: 'holdProductIntro', label: 'Gửi kèm ảnh sản phẩm rời cho đoạn mở đầu cầm đồ biến hình', default: true },
+    { key: 'reviewLook', label: 'Dừng duyệt ảnh Look (0 credit) trước khi tạo video (khuyên bật)', default: true },
     { key: 'removeWatermark', label: 'Tự động xoá logo Gemini khi ghép', default: true },
     { key: 'autoPublish', label: 'Tự động chuyển sang Đăng video khi hoàn thành', default: true },
   ],
 
   stages: [
+    {
+      id: 'background',
+      label: 'Xóa người khỏi bối cảnh video mẫu (0 credit)',
+      hideWhenSkipped: true,
+      when: (run) => Boolean(run.inputs?.motionBgSourceId),
+      async run(ctx) {
+        const bgAsset = db.assets.find((a) => a.id === ctx.inputs.background);
+        if (!bgAsset || !bgAsset.path || !fs.existsSync(bgAsset.path)) {
+          throw new Error('Không tìm thấy ảnh bối cảnh từ video mẫu.');
+        }
+        const motion = getVideoMotion(ctx.inputs.motionBgSourceId);
+        const cached = findExistingCleanedBackground(bgAsset);
+        if (cached?.asset) {
+          if (motion && motion.cleanedBgAssetId !== cached.asset.id) {
+            motion.cleanedBgAssetId = cached.asset.id;
+            save();
+          }
+          ctx.state.assetId = cached.asset.id;
+          ctx.state.path = cached.asset.path;
+          ctx.state.reused = true;
+          ctx.state.note = 'Dùng lại nền sạch từ cache (0 giây, 0 credit)';
+          return 'done';
+        }
+        const job = ctx.ensureJob('background:bg', {
+          type: 'image',
+          imagePaths: [bgAsset.path],
+          template: CLEAN_BACKGROUND_PROMPT,
+          videoLabel: `Bối cảnh sạch từ video mẫu${motion?.title ? ` – ${motion.title}` : ''} (0 credit)`,
+          meta: { aspectRatio: '9:16', stage: 'motion-bg-clean' },
+        });
+        if (job.status === 'failed') throw ctx.jobError(job);
+        if (job.status !== 'done') return 'waiting';
+        const saved = saveCleanedBackground({ sourceAsset: bgAsset, outputPath: job.outputPath, runId: ctx.run.id });
+        if (motion) {
+          motion.cleanedBgAssetId = saved.id;
+          save();
+        }
+        ctx.state.assetId = saved.id;
+        ctx.state.path = saved.path;
+        ctx.state.from = job.outputPath;
+        ctx.state.reused = false;
+        ctx.state.note = 'Đã xóa người khỏi nền video mẫu & lưu cache dùng lại cho các lần sau.';
+        return 'done';
+      },
+    },
+    {
+      id: 'look_intro',
+      label: 'Ảnh Neo KOL đứng trong bối cảnh (0 credit)',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run),
+      async run(ctx) {
+        const modelPath = ctx.assetPath(ctx.inputs.model);
+        const bgPath = ctx.stages?.background?.path || ctx.assetPath(ctx.inputs.background);
+        if (!modelPath) throw new Error('Ảnh KOL/KOC không còn trong thư viện');
+        if (!bgPath) throw new Error('Ảnh bối cảnh không còn trong thư viện');
+        const job = ctx.ensureJob('look_intro:0', {
+          type: 'image',
+          imagePaths: [modelPath, bgPath],
+          template: FEMALE_LOOK_INTRO_PROMPT,
+          videoLabel: `Ảnh Neo KOL mặc đồ mặc định trong bối cảnh (0 credit) – ${ctx.assetName(ctx.inputs.model)}`,
+          meta: { aspectRatio: '9:16', imageQuality: '2K', kind: 'lookbook', stage: 'look-intro' },
+        });
+        if (job.status === 'failed') throw ctx.jobError(job);
+        if (job.status !== 'done') return 'waiting';
+        if (ctx.state.from !== job.outputPath) {
+          const att = job.attempts.find((a) => a.outputPath === job.outputPath);
+          const a = ctx.registerAsset('lookbook', job.outputPath, `Ảnh Neo KOL trong bối cảnh – ${ctx.assetName(ctx.inputs.model)}`, { flowTitle: att?.flowTitle || null, fromJobId: job.id });
+          ctx.state.assetId = a.id;
+          ctx.state.from = job.outputPath;
+        }
+        return 'done';
+      },
+    },
+    {
+      id: 'look',
+      label: 'Ảnh Look xem trước – mặt trước (0 credit)',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run),
+      async run(ctx) {
+        const modelPath = ctx.assetPath(ctx.inputs.model);
+        if (!modelPath) throw new Error('Ảnh KOL/KOC không còn trong thư viện');
+        const anchorPath = ctx.assetPath(ctx.stages?.look_intro?.assetId);
+        const bgPath = ctx.stages?.background?.path || ctx.assetPath(ctx.inputs.background);
+        const list = ctx.inputs.modelOutfits || [];
+        const motion = motionOf(ctx.run);
+        const assets = (ctx.state.assets ||= {});
+        const jobs = list.map((o, i) => {
+          const itemPaths = SLOT_ORDER.map((k) => ctx.assetPath(o.items?.[k])).filter(Boolean);
+          if (!itemPaths.length) throw new Error(`Bộ #${i + 1} không còn ảnh sản phẩm nào trong thư viện`);
+          return ctx.ensureJob(`look:front:${i}`, {
+            type: 'image',
+            imagePaths: anchorPath ? [anchorPath, ...itemPaths] : [modelPath, ...itemPaths, ...(bgPath ? [bgPath] : [])],
+            template: buildFemaleLookPrompt({
+              items: o.items,
+              style: o.style,
+              hasBag: Boolean(motion.hasBag),
+              fromInSceneAnchor: Boolean(anchorPath),
+              hasSceneBg: !anchorPath && Boolean(bgPath),
+            }),
+            videoLabel: `Bộ #${i + 1} – ảnh Look trong bối cảnh (0 credit) – ${ctx.assetName(ctx.inputs.model)}`,
+            meta: { aspectRatio: '9:16', imageQuality: '2K', kind: 'lookbook', outfitIndex: i },
+          });
+        });
+        jobs.forEach((job, i) => {
+          if (job.status === 'done' && job.outputPath && assets[i]?.from !== job.outputPath) {
+            const att = job.attempts.find((a) => a.outputPath === job.outputPath);
+            const a = ctx.registerAsset('lookbook', job.outputPath, `Look mặt trước Bộ #${i + 1} – ${ctx.assetName(ctx.inputs.model)}`, { flowTitle: att?.flowTitle || null, fromJobId: job.id });
+            assets[i] = { id: a.id, from: job.outputPath };
+          }
+        });
+        return ctx.waitAll(jobs);
+      },
+    },
+    {
+      id: 'look_back',
+      label: 'Ảnh Look xem trước – mặt sau (0 credit)',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run) && Boolean(motionOf(run).hasBackView),
+      async run(ctx) {
+        const list = ctx.inputs.modelOutfits || [];
+        const fronts = ctx.stages.look?.assets || {};
+        const assets = (ctx.state.assets ||= {});
+        const jobs = list.map((o, i) => {
+          const frontPath = ctx.assetPath(fronts[i]?.id);
+          if (!frontPath) throw new Error(`Chưa có ảnh Look mặt trước của Bộ #${i + 1}`);
+          const backRefs = SLOT_ORDER
+            .map((k) => {
+              const pid = o.items?.[k];
+              if (!pid) return null;
+              const bid = backOf(pid, ctx.inputs.outfitBacks?.[pid]);
+              return bid ? ctx.assetPath(bid) : null;
+            })
+            .filter(Boolean);
+          return ctx.ensureJob(`look_back:back:${i}`, {
+            type: 'image',
+            imagePaths: [frontPath, ...backRefs],
+            template: FEMALE_LOOK_BACK_IN_SCENE_PROMPT,
+            videoLabel: `Bộ #${i + 1} – ảnh Look mặt sau trong bối cảnh (0 credit) – ${ctx.assetName(ctx.inputs.model)}`,
+            meta: { aspectRatio: '9:16', imageQuality: '2K', kind: 'lookbook', outfitIndex: i },
+          });
+        });
+        jobs.forEach((job, i) => {
+          if (job.status === 'done' && job.outputPath && assets[i]?.from !== job.outputPath) {
+            const att = job.attempts.find((a) => a.outputPath === job.outputPath);
+            const a = ctx.registerAsset('lookbook', job.outputPath, `Look mặt sau Bộ #${i + 1} – ${ctx.assetName(ctx.inputs.model)}`, { flowTitle: att?.flowTitle || null, fromJobId: job.id });
+            assets[i] = { id: a.id, from: job.outputPath };
+          }
+        });
+        return ctx.waitAll(jobs);
+      },
+    },
+    {
+      id: 'review_look',
+      label: 'Duyệt ảnh Look trước khi tạo video',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run) && run.options.reviewLook !== false,
+      async run(ctx) {
+        return ctx.state.approved ? 'done' : 'paused';
+      },
+    },
     {
       id: 'part1',
       label: 'Phân cảnh 1 (hoặc cả video nếu 1 phân cảnh)',
@@ -705,11 +1212,23 @@ export default {
           }
           if (ctx.state.garmentDescs?.key === key && ctx.state.garmentDescs.top) descs = ctx.state.garmentDescs;
         }
-        const template = single
-          ? buildSinglePrompt({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, duration, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor, descs })
-          : setParts
-            ? buildSetParts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor }).part1
-            : buildPrompts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode }).part1;
+        const template = isLibLookRun(ctx.run)
+          ? buildLibInScenePrompt({
+              motion: ctx.run.inputs.motionSnapshot || motion,
+              outfits,
+              duration,
+              captionMode,
+              captionFont: ctx.run.options.captionFont || 'serif',
+              captionColor: ctx.run.options.captionColor || 'white',
+              part: single ? 'single' : 'part1',
+              introTag: tags.p1.intro || null,
+              productTags: tags.p1.products || [],
+            })
+          : single
+            ? buildSinglePrompt({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, duration, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor, descs })
+            : setParts
+              ? buildSetParts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor }).part1
+              : buildPrompts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode }).part1;
         // Đồ bộ: 2 ảnh là 1 bộ, tên video / mã chỉ lấy theo ảnh áo
         const named = motion.set ? outfits.slice(0, 1) : outfits;
         ctx.state.codes = named.map(tagOf);
@@ -720,7 +1239,7 @@ export default {
           imagePaths: images.p1,
           template,
           videoLabel: `[${named.map(tagOf).join('+')}] Không voice · ${single ? `1 phân cảnh ${duration}` : 'Part 1'}${motion.set ? ' · đồ bộ' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
-          meta: { aspectRatio: '9:16', flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: duration, flowResolution: '720p', codes: named.map((o) => o.code).filter(Boolean), captionMode },
+          meta: { aspectRatio: '9:16', flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: duration, flowResolution: '720p', flowVideoAudio: 'mute', codes: named.map((o) => o.code).filter(Boolean), captionMode },
         });
         if (job.status === 'failed') throw ctx.jobError(job);
         if (job.status !== 'done') return 'waiting';
@@ -777,9 +1296,23 @@ export default {
         const { outfits, tags, images, captionMode } = prepare(ctx, frame);
         // Đồ bộ 2 phân cảnh: Part 2 = đoạn khoe dáng (buildSetParts), thời lượng setParts.durations[1]
         const setParts = motion.setParts || null;
-        const built = setParts
-          ? buildSetParts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor })
-          : buildPrompts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode });
+        const built = isLibLookRun(ctx.run)
+          ? {
+              part2: buildLibInScenePrompt({
+                motion: ctx.run.inputs.motionSnapshot || motion,
+                outfits,
+                duration: '10s',
+                captionMode,
+                captionFont: ctx.run.options.captionFont || 'serif',
+                captionColor: ctx.run.options.captionColor || 'white',
+                part: 'part2',
+                startTag: tags.p2.start,
+              }),
+              ranges: null,
+            }
+          : setParts
+            ? buildSetParts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor })
+            : buildPrompts({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, captionMode });
         ctx.state.part2Prompt = built.part2;
         ctx.state.ranges = built.ranges || null;
         const named = motion.set ? outfits.slice(0, 1) : outfits.slice(1).length ? outfits.slice(1) : outfits;
@@ -788,7 +1321,7 @@ export default {
           imagePaths: images.p2,
           template: built.part2,
           videoLabel: `[${named.map(tagOf).join('+')}] Không voice · Part 2${motion.set ? ' · đồ bộ' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
-          meta: { aspectRatio: '9:16', flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: setParts ? setParts.durations[1] : '10s', flowResolution: '720p', startFrame: frame },
+          meta: { aspectRatio: '9:16', flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: setParts ? setParts.durations[1] : '10s', flowResolution: '720p', flowVideoAudio: 'mute', startFrame: frame },
         });
         if (job.status === 'failed') throw ctx.jobError(job);
         if (job.status !== 'done') return 'waiting';
@@ -840,11 +1373,139 @@ export default {
   // Tuyệt đối không đặt lại Part 2 theo điều kiện "đúng mãi" (vd. tên file khung hình): mỗi lần Part 2 xong lại sinh job mới
   // -> lặp vô hạn, tốn credit, và không còn các lần tạo 1, 2, 3 trên cùng 1 thẻ để chọn bản tốt nhất.
   sync(run) {
-    const jobsMap = run.stages._jobs || {};
+    const jobsMap = (run.stages._jobs ||= {});
     const jobOf = (k) => (jobsMap[k] ? db.jobs.find((j) => j.id === jobsMap[k]) : null);
     const single = isSingle(run);
-    const j1 = jobOf('video:part1');
     let changed = false;
+
+    const syncAssetFromJob = (job, kind, label) => {
+      if (!job?.outputPath) return null;
+      const existing = db.assets.find((a) => a.fromJobId === job.id && a.fromOutputPath === job.outputPath);
+      if (existing) return existing;
+      const att = (job.attempts || []).find((a) => a.outputPath === job.outputPath);
+      const assetId = newId();
+      const ext = path.extname(job.outputPath) || '.png';
+      let dest = job.outputPath;
+      if (fs.existsSync(job.outputPath)) {
+        dest = path.join(DIRS.assets, assetId + ext);
+        fs.copyFileSync(job.outputPath, dest);
+      }
+      const asset = {
+        id: assetId,
+        kind,
+        name: label,
+        path: dest,
+        createdAt: Date.now(),
+        runId: run.id,
+        fromJobId: job.id,
+        fromOutputPath: job.outputPath,
+        flowTitle: att?.flowTitle || null,
+      };
+      db.assets.unshift(asset);
+      save();
+      return asset;
+    };
+
+    const hasDownstreamVideo = () => Boolean(
+      jobsMap['video:part1'] || jobsMap['video:part2'] || run.stages.merge?.mergeId
+    );
+    const invalidateDownstreamVideosOnly = () => {
+      if (!hasDownstreamVideo()) return;
+      if (jobsMap['video:part1']) { delete jobsMap['video:part1']; changed = true; }
+      if (jobsMap['video:part2']) { delete jobsMap['video:part2']; changed = true; }
+      if (run.stages.review_look && run.stages.review_look.status !== 'skipped') {
+        run.stages.review_look = { status: 'pending' };
+        changed = true;
+      }
+      for (const id of ['part1', 'last_frame', 'part2']) {
+        const st = run.stages[id];
+        if (st && st.status !== 'skipped' && st.status !== 'pending') {
+          st.status = 'pending';
+          changed = true;
+        }
+      }
+      if (run.stages.merge && run.stages.merge.status !== 'skipped') {
+        run.stages.merge = { status: 'pending' };
+        changed = true;
+      }
+      // Giữ nguyên run.status = 'paused' để người dùng tự bấm Tiếp tục khi đã ưng toàn bộ ảnh
+    };
+
+    // Nếu người dùng bấm Thử lại / chọn bản khác / Lấy từ Flow của bối cảnh sạch (background:bg):
+    // Với lần chạy lib:, CHỈ cập nhật lại asset nền tại chỗ, TUYỆT ĐỐI không xoá look_intro/look/look_back và không tự unpause.
+    const jBg = jobOf('background:bg');
+    if (run.stages.background?.status === 'done' && jBg?.outputPath && run.stages.background.from && run.stages.background.from !== jBg.outputPath) {
+      if (isLibLookRun(run)) {
+        const bgAsset = db.assets.find((a) => a.id === run.inputs?.background);
+        const saved = (bgAsset && fs.existsSync(jBg.outputPath))
+          ? saveCleanedBackground({ sourceAsset: bgAsset, outputPath: jBg.outputPath, runId: run.id })
+          : syncAssetFromJob(jBg, 'background', 'Bối cảnh sạch từ video mẫu');
+        const motion = run.inputs?.motionBgSourceId ? getVideoMotion(run.inputs.motionBgSourceId) : null;
+        if (motion && saved?.id) { motion.cleanedBgAssetId = saved.id; save(); }
+        if (saved) {
+          run.stages.background.assetId = saved.id;
+          run.stages.background.path = saved.path;
+        }
+        run.stages.background.from = jBg.outputPath;
+        run.stages.background.reused = false;
+        changed = true;
+        invalidateDownstreamVideosOnly();
+        return changed;
+      }
+      run.stages.background.status = 'pending';
+      run.stages.background.from = jBg.outputPath;
+      changed = true;
+      return changed;
+    }
+
+    // Với lần chạy lib:, khi ảnh Neo / Look mặt trước / Look mặt sau đổi bản (vd. Lấy từ Flow, chọn lần tạo khác):
+    // CHỈ cập nhật lại asset tương ứng tại chỗ để giao diện hiển thị đúng ảnh mới — KHÔNG xoá job ảnh xem trước khác,
+    // KHÔNG tự chuyển run.status từ 'paused' sang 'running' (người dùng chủ động bấm Thử lại nếu muốn tạo lại ảnh mặt sau).
+    if (isLibLookRun(run)) {
+      const modelName = db.assets.find((a) => a.id === run.inputs?.model)?.name || '';
+      const jIntro = jobOf('look_intro:0');
+      if (jIntro?.outputPath && run.stages.look_intro?.from && run.stages.look_intro.from !== jIntro.outputPath) {
+        const a = syncAssetFromJob(jIntro, 'lookbook', `Ảnh Neo KOL trong bối cảnh – ${modelName}`);
+        if (a) {
+          run.stages.look_intro.assetId = a.id;
+          run.stages.look_intro.from = jIntro.outputPath;
+          changed = true;
+          invalidateDownstreamVideosOnly();
+        }
+      }
+
+      const count = (run.inputs?.modelOutfits || []).length;
+      let lookUpdated = false;
+      for (let i = 0; i < count; i++) {
+        const jf = jobOf(`look:front:${i}`);
+        const savedF = run.stages.look?.assets?.[i];
+        if (jf?.outputPath && savedF?.from && savedF.from !== jf.outputPath) {
+          const a = syncAssetFromJob(jf, 'lookbook', `Look mặt trước Bộ #${i + 1} – ${modelName}`);
+          if (a) {
+            (run.stages.look.assets ||= {})[i] = { id: a.id, from: jf.outputPath };
+            lookUpdated = true;
+            changed = true;
+          }
+        }
+        const jb = jobOf(`look_back:back:${i}`);
+        const savedB = run.stages.look_back?.assets?.[i];
+        if (jb?.outputPath && savedB?.from && savedB.from !== jb.outputPath) {
+          const a = syncAssetFromJob(jb, 'lookbook', `Look mặt sau Bộ #${i + 1} – ${modelName}`);
+          if (a) {
+            (run.stages.look_back.assets ||= {})[i] = { id: a.id, from: jb.outputPath };
+            lookUpdated = true;
+            changed = true;
+          }
+        }
+      }
+      if (lookUpdated) {
+        invalidateDownstreamVideosOnly();
+        return changed;
+      }
+      if (changed) return changed;
+    }
+
+    const j1 = jobOf('video:part1');
     if (!single) {
       const lf = run.stages.last_frame;
       if (j1?.outputPath && lf?.from && lf.from !== j1.outputPath) {
@@ -904,34 +1565,106 @@ const tagOf = (o) => o.code || o.caption || 'không chữ';
 //  'none' = không in chữ (không cấp mã mới, chỉ dùng mã sẵn có để đặt tên video).
 function prepare(ctx, startFrame = null) {
   const model = ctx.assetPath(ctx.inputs.model);
-  const bg = ctx.assetPath(ctx.inputs.background);
-  const ids = (ctx.inputs.outfits || []).slice(0, MAX_OUTFITS);
+  const bg = ctx.stages?.background?.path || ctx.assetPath(ctx.inputs.background);
   if (!model) throw new Error('Ảnh model không còn trong thư viện');
   if (!bg) throw new Error('Ảnh bối cảnh không còn trong thư viện');
-  if (!ids.length) throw new Error('Chưa chọn ảnh trang phục');
-  const captionMode = captionModeOf(ctx.run.options);
+  const captionMode = isLibLookRun(ctx.run) ? libCaptionModeOf(ctx.run.options) : captionModeOf(ctx.run.options);
   const texts = ctx.run.options.captionTexts || {};
   let lastText = '';
   const motion = motionOf(ctx.run);
-  const outfits = ids.map((id, i) => {
-    const front = ctx.assetPath(id);
-    if (!front) throw new Error(`Ảnh trang phục thứ ${i + 1} không còn trong thư viện`);
-    const backId = backOf(id, ctx.inputs.outfitBacks?.[id]);
-    const back = ctx.assetPath(backId);
-    if (!back) throw new Error(`Trang phục ${i + 1} (${ctx.assetName(id)}) chưa có ảnh mặt sau — chọn hoặc bấm "Tạo mặt sau" trong trang quy trình rồi chạy lại`);
-    // Đồ bộ (motion.set): cả bộ dùng 1 mã (của ảnh áo) -> không cấp mã mới cho ảnh quần / váy
-    const code = codeOfAsset(id) || (captionMode === 'code' && !(motion.set && i > 0) ? assignCode(id).productCode : null);
-    let caption = null;
-    if (captionMode === 'code') caption = code;
-    if (captionMode === 'text') {
-      caption = cleanCaptionText(texts[id]) || lastText;
-      if (!caption) throw new Error(`Chưa nhập chữ in trên video cho trang phục ${i + 1} (${ctx.assetName(id)}) — nhập ở ô "Chữ trên video" hoặc đổi sang "Mã sản phẩm" / "Không chữ"`);
-      lastText = caption;
-    }
-    return { id, backId, front, back, code, caption };
-  });
+
+  let outfits;
+  if (isLibLookRun(ctx.run)) {
+    const lookFronts = ctx.stages?.look?.assets || {};
+    const lookBacks = ctx.stages?.look_back?.assets || {};
+    outfits = (ctx.inputs.modelOutfits || []).map((mo, i) => {
+      const frontId = lookFronts[i]?.id;
+      const front = ctx.assetPath(frontId);
+      if (!front) throw new Error(`Chưa có ảnh Look mặt trước cho Bộ #${i + 1}`);
+      const backId = motion.hasBackView ? (lookBacks[i]?.id || frontId) : frontId;
+      const back = ctx.assetPath(backId) || front;
+      const primaryId = primaryAssetOfOutfit(mo) || frontId;
+      const code = cleanCaptionText(mo.codeOverride) || codeOfAsset(primaryId) || (captionMode === 'code' ? assignCode(primaryId).productCode : null);
+      let caption = null;
+      if (captionMode === 'code') caption = code;
+      if (captionMode === 'text') {
+        caption = cleanCaptionText(mo.text) || cleanCaptionText(texts[primaryId]) || lastText;
+        if (!caption) throw new Error(`Chưa nhập chữ in trên video cho Bộ #${i + 1} — nhập ở ô "Chữ trên video" hoặc đổi sang "Mã sản phẩm" / "Không chữ"`);
+        lastText = caption;
+      }
+      return { id: primaryId, backId, front, back, code, caption };
+    });
+  } else {
+    const ids = (ctx.inputs.outfits || []).slice(0, MAX_OUTFITS);
+    if (!ids.length) throw new Error('Chưa chọn ảnh trang phục');
+    outfits = ids.map((id, i) => {
+      const front = ctx.assetPath(id);
+      if (!front) throw new Error(`Ảnh trang phục thứ ${i + 1} không còn trong thư viện`);
+      const backId = backOf(id, ctx.inputs.outfitBacks?.[id]);
+      const back = ctx.assetPath(backId) || (motion.isLibrary && !motion.hasBackView ? front : null);
+      if (!back) throw new Error(`Trang phục ${i + 1} (${ctx.assetName(id)}) chưa có ảnh mặt sau — chọn hoặc bấm "Tạo mặt sau" trong trang quy trình rồi chạy lại`);
+      // Đồ bộ (motion.set): cả bộ dùng 1 mã (của ảnh áo) -> không cấp mã mới cho ảnh quần / váy
+      const code = codeOfAsset(id) || (captionMode === 'code' && !(motion.set && i > 0) ? assignCode(id).productCode : null);
+      let caption = null;
+      if (captionMode === 'code') caption = code;
+      if (captionMode === 'text') {
+        caption = cleanCaptionText(texts[id]) || lastText;
+        if (!caption) throw new Error(`Chưa nhập chữ in trên video cho trang phục ${i + 1} (${ctx.assetName(id)}) — nhập ở ô "Chữ trên video" hoặc đổi sang "Mã sản phẩm" / "Không chữ"`);
+        lastText = caption;
+      }
+      return { id, backId, front, back, code, caption };
+    });
+  }
   const countError = outfitCountError(motion, outfits.length);
   if (countError) throw new Error(countError);
+
+  const tag = (list, file) => `@Image${list.indexOf(file) + 1}`;
+
+  // Khi dùng Kho Chuyển Động với ảnh Look đã đứng sẵn trong bối cảnh:
+  // CHỈ gửi [Ảnh Neo (nếu bật introBaseOutfit), (Ảnh sản phẩm rời nếu kịch bản mở đầu cầm đồ), Ảnh Look mặt trước, (+Ảnh Look mặt sau nếu có quay lưng)] — KHÔNG gửi sheet 3 góc kol-nu.png!
+  if (isLibLookRun(ctx.run)) {
+    const useIntro = ctx.run.options.introBaseOutfit !== false;
+    const introPath = useIntro ? ctx.assetPath(ctx.stages?.look_intro?.assetId) : null;
+    const motionSnap = ctx.run.inputs.motionSnapshot || motion;
+    const wantHeldProducts = Boolean(introPath && ctx.run.options.holdProductIntro !== false && detectIntroHoldProduct(motionSnap).hasHoldIntro);
+    const heldOrder = ['set', 'dress', 'top', 'bottom', 'jacket'];
+    const firstItems = ctx.inputs.modelOutfits?.[0]?.items || {};
+    const productPaths = wantHeldProducts
+      ? heldOrder
+          .map((k) => (firstItems[k] ? ctx.assetPath(firstItems[k]) : null))
+          .filter(Boolean)
+          .slice(0, 2)
+      : [];
+    const libImgs = buildLibInSceneImages({
+      outfits,
+      hasBackView: Boolean(motion.hasBackView),
+      single: isSingle(ctx.run),
+      startFrame,
+      introPath,
+      productPaths,
+    });
+    const tagged = outfits.map((o) => ({
+      ...o,
+      p1: {
+        front: libImgs.p1.includes(o.front) ? tag(libImgs.p1, o.front) : '@Image1',
+        back: libImgs.p1.includes(o.back) ? tag(libImgs.p1, o.back) : (libImgs.p1.includes(o.front) ? tag(libImgs.p1, o.front) : '@Image1'),
+      },
+      p2: {
+        front: libImgs.p2.includes(o.front) ? tag(libImgs.p2, o.front) : null,
+        back: libImgs.p2.includes(o.back) ? tag(libImgs.p2, o.back) : null,
+      },
+    }));
+    const tags = {
+      p1: {
+        bg: `the exact room in ${introPath ? tag(libImgs.p1, introPath) : '@Image1'}`,
+        intro: introPath && libImgs.p1.includes(introPath) ? tag(libImgs.p1, introPath) : null,
+        products: productPaths.filter((p) => libImgs.p1.includes(p)).map((p) => tag(libImgs.p1, p)),
+      },
+      p2: { bg: 'the exact room in @Image1', start: startFrame && libImgs.p2.includes(startFrame) ? tag(libImgs.p2, startFrame) : null },
+    };
+    return { outfits: tagged, tags, images: libImgs, captionMode };
+  }
+
   // Part 1: model, trước 1, sau 1, mặt trước các bộ còn lại (cầm trên móc), bối cảnh.
   // Chuyển động 1 phân cảnh (cả video trong 1 lần tạo): model, (trước, sau) của TỪNG bộ, bối cảnh — bộ nào cũng cần mặt sau.
   // Đồ bộ (motion.set): 2 món mặc cùng lúc -> cả 2 phân cảnh đều nhận (trước, sau) của áo và của quần / váy
@@ -941,7 +1674,6 @@ function prepare(ctx, startFrame = null) {
   // Part 2: model, (trước, sau) từng bộ còn lại (hoặc bộ 1 nếu chỉ có 1 bộ; đồ bộ: cả 2 món), bối cảnh, khung hình cuối Part 1
   const rest = motion.set ? outfits : outfits.length > 1 ? outfits.slice(1) : outfits;
   const p2 = [model, ...rest.flatMap((o) => [o.front, o.back]), bg, ...(startFrame ? [startFrame] : [])];
-  const tag = (list, file) => `@Image${list.indexOf(file) + 1}`;
   const tagged = outfits.map((o) => ({
     ...o,
     p1: { front: tag(p1, o.front), back: p1.includes(o.back) ? tag(p1, o.back) : tag(p1, o.front) },

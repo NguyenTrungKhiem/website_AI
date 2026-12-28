@@ -1,5 +1,6 @@
 // Danh sách quy trình tự động. Thêm quy trình mới: tạo file cùng cấu trúc với dancing.js rồi đăng ký ở đây.
 import dancing from './dancing.js';
+import dancingFrames from './dancing-frames.js';
 import thayTrangPhuc from './thay-trang-phuc.js';
 import hatNhep from './hat-nhep.js';
 import anhModel from './anh-model.js';
@@ -19,6 +20,7 @@ import { db } from '../db.js';
 
 export const WORKFLOWS = {
   [dancing.id]: dancing,
+  [dancingFrames.id]: dancingFrames,
   [thayTrangPhuc.id]: thayTrangPhuc,
   [videoThoiTrang.id]: videoThoiTrang,
   [videoThoiTrangKhongVoice.id]: videoThoiTrangKhongVoice,
@@ -69,6 +71,8 @@ export const listWorkflows = () =>
       modelOutfits: w.modelOutfits || null,
       // Chế độ Sao chép Concept Facebook (tách riêng Nữ / Nam): { gender }
       fbConceptMode: w.fbConceptMode || null,
+      // Kho Chuyển Động Video Mẫu từ TikTok / Facebook (tách riêng Nữ / Nam): { gender }
+      videoMotionMode: w.videoMotionMode || null,
       // Chế độ nạp trực tiếp ảnh ngoài (ChatGPT / máy tính) để gắn mã & xuất Excel không qua Google Flow: { gender }
       externalImagesMode: w.externalImagesMode || null,
       runLabel: w.runLabel || null, // chữ trên nút chạy (mặc định "▶ Chạy <tên quy trình>")

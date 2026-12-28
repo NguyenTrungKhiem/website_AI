@@ -411,11 +411,11 @@ export function buildSunoVideoPrompt({
     return `${tLabel}: ${shotDesc}. ${actionDesc}, lips gently closed. Voice: [Silent]`;
   });
 
-  const setupLine = `Setup (${total}s): Full ${total}s ${ratioLabel} live-stage clip, ${camStyleTag}, ${audioSetup}. Strictly lock 100% facial features, hairstyle, physique, and outfit to @Image1.`;
+  const setupLine = `Setup (${total}s): Full ${total}s ${ratioLabel} live-stage clip, ${camStyleTag}, ${audioSetup}. Strictly lock 100% facial features, hairstyle, head-to-body ratio, real body proportions/physique (never slim, flatten, bulk up, or reshape), and outfit to @Image1.`;
   const sceneLine = `Scene: @Image1 stands center-stage on the venue floor of @Image2 with ${stageDesc} (silent visual backdrop only). ${micRule}`;
   const ruleLine = isMuteMode
-    ? `Technical Rule: 1:1 face and outfit lock to @Image1 and stage consistency with @Image2. Completely silent video with clear natural lip-sync mouthing ONLY the exact listed words in order from 0.0s to ${fmtT(total)}s — zero invented or skipped words. Keep lips unobstructed by microphone and closed during Voice: [Silent]. Zero on-screen text, subtitles, or watermarks.`
-    : `Technical Rule: 1:1 face and outfit lock to @Image1 and stage consistency with @Image2. Speak ONLY the exact verbatim words inside each Voice line in order from 0.0s to ${fmtT(total)}s — strictly zero invented, added, altered, or skipped words; zero music, zero melody, zero intro delay. Keep lips unobstructed by microphone and closed during Voice: [Silent]. Zero on-screen text, subtitles, or watermarks.`;
+    ? `Technical Rule: 1:1 face, real body proportions, and outfit lock to @Image1 (never slim, flatten, bulk up, or alter body) and stage consistency with @Image2. Completely silent video with clear natural lip-sync mouthing ONLY the exact listed words in order from 0.0s to ${fmtT(total)}s — zero invented or skipped words. Keep lips unobstructed by microphone and closed during Voice: [Silent]. Zero on-screen text, subtitles, or watermarks.`
+    : `Technical Rule: 1:1 face, real body proportions, and outfit lock to @Image1 (never slim, flatten, bulk up, or alter body) and stage consistency with @Image2. Speak ONLY the exact verbatim words inside each Voice line in order from 0.0s to ${fmtT(total)}s — strictly zero invented, added, altered, or skipped words; zero music, zero melody, zero intro delay. Keep lips unobstructed by microphone and closed during Voice: [Silent]. Zero on-screen text, subtitles, or watermarks.`;
 
   return [setupLine, sceneLine, ...beatLines, ruleLine].join('\n');
 }

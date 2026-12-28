@@ -109,5 +109,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }).then(sendResponse);
     return true;
   }
+  if (msg.type === 'SUBMIT_MOTION_JSON') {
+    callStudio(`/api/chatgpt-helper/video-motions/${encodeURIComponent(msg.id)}/result`, {
+      method: 'POST',
+      body: {
+        rawText: msg.rawText || '',
+        modelLabel: msg.modelLabel || 'ChatGPT Extension',
+      },
+    }).then(sendResponse);
+    return true;
+  }
+  if (msg.type === 'SUBMIT_DANCE_PATCH_JSON') {
+    callStudio(`/api/chatgpt-helper/dance-patches/${encodeURIComponent(msg.id)}/result`, {
+      method: 'POST',
+      body: {
+        rawText: msg.rawText || '',
+        modelLabel: msg.modelLabel || 'ChatGPT Extension',
+      },
+    }).then(sendResponse);
+    return true;
+  }
   return false;
 });

@@ -131,7 +131,17 @@
 
   const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const currentTask = () => tasks.find((t) => `${t.kind}:${t.id}` === selectedId) || tasks[0] || null;
-  const pendingJobsCount = () => tasks.filter((t) => t.kind === 'image_job').length;
+  const isAutoRunnable = (t) => t && (t.kind === 'image_job' || t.kind === 'video_motion_analysis' || t.kind === 'concept_analysis' || t.kind === 'dance_patch_diff');
+  const autoRunnableCount = () => tasks.filter(isAutoRunnable).length;
+  const taskIcon = (t) => (t?.kind === 'dance_patch_diff' ? '🩹 ' : t?.kind === 'video_motion_analysis' ? '🎬 ' : t?.kind === 'concept_analysis' ? '📋 ' : '🖼️ ');
+  const taskMetaLabel = (t) => {
+    if (!t) return '';
+    if (t.kind === 'dance_patch_diff') return 'So sánh Video Gốc vs V2V (JSON)';
+    if (t.kind === 'video_motion_analysis') return `Phân tích Chuyển động Video (JSON)`;
+    if (t.kind === 'concept_analysis') return 'Phân tích JSON 6 lớp';
+    return 'Ghép ảnh Bikini';
+  };
+  const fileUnitLabel = (t) => (t?.kind === 'dance_patch_diff' ? 'ảnh so sánh Gốc|V2V' : t?.kind === 'video_motion_analysis' ? 'ảnh Contact Sheet' : 'ảnh đầu vào');
 
   function render() {
     const total = tasks.length;
@@ -139,7 +149,7 @@
       root.innerHTML = `
         <button class="pill" id="btn-expand" title="Mở bảng Video Studio – ChatGPT Helper">
           <span class="dot ${connected ? '' : 'off'}"></span>
-          <span>👙 Video Studio (${total})</span>
+          <span>🎬 Video Studio (${total})</span>
         </button>
       `;
       root.getElementById?.('btn-expand')?.addEventListener?.('click', () => {
@@ -156,20 +166,22 @@
     }
 
     const cur = currentTask();
-    const jobCount = pendingJobsCount();
+    const autoCount = autoRunnableCount();
     const optionsHtml = tasks.length
       ? tasks.map((t) => {
           const val = `${t.kind}:${t.id}`;
-          const prefix = t.kind === 'concept_analysis' ? '📋 ' : '🖼️ ';
-          return `<option value="${esc(val)}" ${cur && `${cur.kind}:${cur.id}` === val ? 'selected' : ''}>${esc(prefix + t.label)}</option>`;
+          return `<option value="${esc(val)}" ${cur && `${cur.kind}:${cur.id}` === val ? 'selected' : ''}>${esc(taskIcon(t) + t.label)}</option>`;
         }).join('')
-      : '<option value="">(Không có slide / concept nào đang chờ)</option>';
+      : '<option value="">(Không có slide / concept / video nào đang chờ)</option>';
+    const sendBackLabel = (cur?.kind === 'video_motion_analysis' || cur?.kind === 'dance_patch_diff' || cur?.kind === 'concept_analysis')
+      ? '📤 Gửi JSON về Studio'
+      : '📤 Gửi về Studio';
 
     root.innerHTML = `
       <div class="card">
         <div class="head">
           <div class="title">
-            <span>👙 Video Studio</span>
+            <span>🎬 Video Studio</span>
             <span class="badge ${total ? '' : 'zero'}">${total} chờ</span>
           </div>
           <div style="display:flex;gap:4px;">
@@ -179,21 +191,21 @@
         </div>
 
         <select id="sel-task" ${busy || !tasks.length ? 'disabled' : ''}>${optionsHtml}</select>
-        ${cur ? `<div class="meta"><span>${cur.kind === 'concept_analysis' ? 'Phân tích JSON 6 lớp' : 'Ghép ảnh Bikini'}</span><span>${cur.inputCount} ảnh đầu vào</span></div>` : ''}
+        ${cur ? `<div class="meta"><span>${esc(taskMetaLabel(cur))}</span><span>${cur.inputCount} ${esc(fileUnitLabel(cur))}</span></div>` : ''}
 
         <div class="checks">
           <label><input type="checkbox" id="chk-autosend" ${autoSend ? 'checked' : ''} ${busy ? 'disabled' : ''} /> Tự bấm Gửi sau khi điền</label>
-          <label><input type="checkbox" id="chk-newchat" ${newChatEachSlide ? 'checked' : ''} ${busy ? 'disabled' : ''} /> Mở chat mới mỗi slide (tắt = giữ nguyên chat hiện tại)</label>
+          <label><input type="checkbox" id="chk-newchat" ${newChatEachSlide ? 'checked' : ''} ${busy ? 'disabled' : ''} /> Mở chat mới mỗi tác vụ (tắt = giữ nguyên chat hiện tại)</label>
         </div>
 
         <div class="btn-row">
           <button class="act primary" id="btn-fill" ${busy || !cur ? 'disabled' : ''}>▶ Điền vào ChatGPT</button>
-          <button class="act" id="btn-sendback" ${busy || !cur ? 'disabled' : ''}>📤 Gửi về Studio</button>
+          <button class="act" id="btn-sendback" ${busy || !cur ? 'disabled' : ''}>${sendBackLabel}</button>
         </div>
 
         ${busy && !autoStop
           ? `<button class="act stop" id="btn-stop">⏹ Dừng chạy tự động</button>`
-          : `<button class="act auto" id="btn-auto" ${busy || jobCount === 0 ? 'disabled' : ''}>⚡ Chạy tự động tất cả (${jobCount} slide)</button>`
+          : `<button class="act auto" id="btn-auto" ${busy || autoCount === 0 ? 'disabled' : ''}>⚡ Chạy tự động tất cả (${autoCount} việc)</button>`
         }
 
         <div class="status ${statusTone}">${esc(statusText)}</div>
@@ -539,12 +551,12 @@
     }
     connected = true;
     const d = res.data || {};
-    tasks = [...(d.jobs || []), ...(d.concepts || [])];
+    tasks = [...(d.jobs || []), ...(d.concepts || []), ...(d.motions || []), ...(d.dancePatches || [])];
     if (!tasks.some((t) => `${t.kind}:${t.id}` === selectedId)) {
       selectedId = tasks[0] ? `${tasks[0].kind}:${tasks[0].id}` : null;
     }
     if (manual) {
-      setStatus(tasks.length ? `Đã tải ${tasks.length} việc đang chờ.` : 'Không có slide / concept nào đang chờ.', tasks.length ? 'ok' : 'muted');
+      setStatus(tasks.length ? `Đã tải ${tasks.length} việc đang chờ.` : 'Không có slide / concept / video nào đang chờ.', tasks.length ? 'ok' : 'muted');
     } else {
       if (!busy && statusText.startsWith('Đang kết nối')) {
         statusText = tasks.length ? `Sẵn sàng! Có ${tasks.length} việc đang chờ.` : 'Đã kết nối Video Studio (chưa có việc chờ).';
@@ -603,6 +615,20 @@
         const res = await sendBg({ type: 'SUBMIT_CONCEPT_JSON', id: cur.id, rawText });
         if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON phân tích');
         setStatus(`✓ Đã lưu phân tích 6 lớp cho "${cur.label}"!`, 'ok');
+      } else if (cur.kind === 'dance_patch_diff') {
+        const rawText = captureLatestAssistantText();
+        if (!rawText) throw new Error('Chưa thấy câu trả lời nào của ChatGPT trong khung chat.');
+        setStatus('Đang gửi danh sách đoạn sai về Video Studio…', 'muted');
+        const res = await sendBg({ type: 'SUBMIT_DANCE_PATCH_JSON', id: cur.id, rawText });
+        if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON đoạn sai');
+        setStatus(`✓ Đã gửi kết quả so sánh cho "${cur.label}"!`, 'ok');
+      } else if (cur.kind === 'video_motion_analysis') {
+        const rawText = captureLatestAssistantText();
+        if (!rawText) throw new Error('Chưa thấy câu trả lời nào của ChatGPT trong khung chat.');
+        setStatus('Đang gửi JSON chuyển động video về Video Studio…', 'muted');
+        const res = await sendBg({ type: 'SUBMIT_MOTION_JSON', id: cur.id, rawText });
+        if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON chuyển động video');
+        setStatus(`✓ Đã lưu kịch bản chuyển động cho "${cur.label}"!`, 'ok');
       } else {
         const postTurns = getTurnsAfterLastUser();
         const img = (postTurns && postTurns.length ? findNewestAssistantImage(null, postTurns) : null) || findNewestAssistantImage(null);
@@ -695,11 +721,72 @@
     throw new Error('Hết thời gian chờ ChatGPT tạo ảnh mới (5 phút).');
   }
 
+  function captureAssistantTextInTurns(turns) {
+    if (!Array.isArray(turns) || !turns.length) return captureLatestAssistantText();
+    const msgs = [];
+    for (const t of turns) {
+      for (const m of t.querySelectorAll('[data-message-author-role="assistant"]')) msgs.push(m);
+    }
+    const last = msgs.at(-1);
+    if (!last) return '';
+    const code = [...last.querySelectorAll('pre code, pre')].at(-1);
+    return ((code?.innerText || code?.textContent) || last.innerText || last.textContent || '').trim();
+  }
+
+  async function waitForNewAssistantJson({ beforeUserCount = 0, timeoutMs = 240_000, statusPrefix = '' } = {}) {
+    const sentAt = Date.now();
+    const deadline = sentAt + timeoutMs;
+    let lastText = '';
+    let stable = 0;
+
+    while (Date.now() < deadline) {
+      if (autoStop) throw new Error('Đã dừng theo yêu cầu.');
+      await sleep(1600);
+
+      const allTurns = listConversationTurns();
+      const userCount = listUserTurns(allTurns).length;
+      const sawNewUserTurn = userCount > beforeUserCount;
+      if (allTurns.length > 0 && !sawNewUserTurn && Date.now() - sentAt < 20_000) {
+        if (statusPrefix) setStatus(`${statusPrefix} (đang chờ tin nhắn mới xuất hiện trong chat…)`, 'muted');
+        continue;
+      }
+
+      const postTurns = getTurnsAfterLastUser();
+      const generating = isGenerating();
+      if (Array.isArray(postTurns) && postTurns.length === 0) {
+        if (statusPrefix) {
+          setStatus(`${statusPrefix} (${generating ? 'ChatGPT đang phân tích khung hình…' : 'đang chờ ChatGPT trả lời…'})`, 'muted');
+        }
+        continue;
+      }
+
+      const txt = captureAssistantTextInTurns(postTurns);
+      const looksJson = txt.includes('{') && txt.includes('}');
+      if (!generating && txt && REFUSAL_RE.test(txt) && !looksJson) {
+        throw new Error(`ChatGPT từ chối: ${txt.slice(0, 140)}`);
+      }
+      if (!generating && looksJson) {
+        if (txt === lastText) stable++;
+        else {
+          lastText = txt;
+          stable = 0;
+        }
+        if (statusPrefix) {
+          setStatus(`${statusPrefix} (đã nhận JSON, xác nhận ${Math.min(stable, 2)}/2…)`, 'ok');
+        }
+        if (stable >= 2) return txt;
+      } else if (statusPrefix) {
+        setStatus(`${statusPrefix} (${generating ? 'ChatGPT đang viết kịch bản JSON…' : 'chờ JSON hoàn chỉnh…'})`, 'muted');
+      }
+    }
+    throw new Error('Hết thời gian chờ ChatGPT trả JSON phân tích (4 phút).');
+  }
+
   async function runAutoAll() {
     if (busy) return;
-    const queueJobs = tasks.filter((t) => t.kind === 'image_job');
-    if (!queueJobs.length) {
-      setStatus('Không có slide ảnh nào đang chờ để chạy tự động.', 'warn');
+    const queue = tasks.filter(isAutoRunnable);
+    if (!queue.length) {
+      setStatus('Không có tác vụ nào đang chờ để chạy tự động.', 'warn');
       return;
     }
     busy = true;
@@ -708,13 +795,14 @@
     let doneCount = 0;
     const submittedFingerprints = new Set();
     try {
-      for (let i = 0; i < queueJobs.length; i++) {
+      for (let i = 0; i < queue.length; i++) {
         if (autoStop) break;
-        const job = queueJobs[i];
+        const job = queue[i];
         selectedId = `${job.kind}:${job.id}`;
-        setStatus(`⚡ [${i + 1}/${queueJobs.length}] Đang chuẩn bị "${job.label}"…`, 'muted');
+        setStatus(`⚡ [${i + 1}/${queue.length}] Đang chuẩn bị "${job.label}"…`, 'muted');
 
-        if (newChatEachSlide) {
+        const needNewChat = newChatEachSlide || job.kind === 'video_motion_analysis' || job.kind === 'concept_analysis' || job.kind === 'dance_patch_diff';
+        if (needNewChat) {
           await startNewChat();
         }
         const beforeUserCount = listUserTurns().length;
@@ -724,36 +812,50 @@
         await fillPromptText(job.prompt || '');
         await clickSendButton();
 
-        const waitPrefix = `⚡ [${i + 1}/${queueJobs.length}] "${job.label}"`;
-        setStatus(`${waitPrefix} — đang chờ ChatGPT tạo ảnh mới…`, 'muted');
-        const { dataUrl, fp } = await waitForNewImage({
-          beforeUserCount,
-          beforeSrcs,
-          submittedFingerprints,
-          timeoutMs: 300_000,
-          statusPrefix: waitPrefix,
-        });
-
-        setStatus(`⚡ [${i + 1}/${queueJobs.length}] Đang gửi ảnh mới về Video Studio…`, 'muted');
-        const res = await sendBg({ type: 'SUBMIT_JOB_IMAGE', id: job.id, dataUrl, filename: `${job.id}.png` });
-        if (!res?.ok) throw new Error(res?.error || 'Lỗi gửi ảnh về Studio');
-        submittedFingerprints.add(fp);
+        const waitPrefix = `⚡ [${i + 1}/${queue.length}] "${job.label}"`;
+        if (job.kind === 'video_motion_analysis' || job.kind === 'concept_analysis' || job.kind === 'dance_patch_diff') {
+          setStatus(`${waitPrefix} — đang chờ ChatGPT phân tích trả JSON…`, 'muted');
+          const rawText = await waitForNewAssistantJson({
+            beforeUserCount,
+            timeoutMs: 240_000,
+            statusPrefix: waitPrefix,
+          });
+          setStatus(`⚡ [${i + 1}/${queue.length}] Đang gửi JSON về Video Studio…`, 'muted');
+          const msgType = job.kind === 'dance_patch_diff'
+            ? 'SUBMIT_DANCE_PATCH_JSON'
+            : (job.kind === 'video_motion_analysis' ? 'SUBMIT_MOTION_JSON' : 'SUBMIT_CONCEPT_JSON');
+          const res = await sendBg({ type: msgType, id: job.id, rawText });
+          if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON về Studio');
+        } else {
+          setStatus(`${waitPrefix} — đang chờ ChatGPT tạo ảnh mới…`, 'muted');
+          const { dataUrl, fp } = await waitForNewImage({
+            beforeUserCount,
+            beforeSrcs,
+            submittedFingerprints,
+            timeoutMs: 300_000,
+            statusPrefix: waitPrefix,
+          });
+          setStatus(`⚡ [${i + 1}/${queue.length}] Đang gửi ảnh mới về Video Studio…`, 'muted');
+          const res = await sendBg({ type: 'SUBMIT_JOB_IMAGE', id: job.id, dataUrl, filename: `${job.id}.png` });
+          if (!res?.ok) throw new Error(res?.error || 'Lỗi gửi ảnh về Studio');
+          submittedFingerprints.add(fp);
+        }
         doneCount++;
 
         await refreshTasks(false);
-        if (i < queueJobs.length - 1 && !autoStop) {
-          setStatus(`✓ Xong ${doneCount}/${queueJobs.length} slide! Chờ 3 giây rồi chạy tiếp…`, 'ok');
+        if (i < queue.length - 1 && !autoStop) {
+          setStatus(`✓ Xong ${doneCount}/${queue.length} việc! Chờ 3 giây rồi chạy tiếp…`, 'ok');
           await sleep(3000);
         }
       }
       setStatus(
         autoStop
-          ? `⏹ Đã dừng (đã hoàn thành ${doneCount}/${queueJobs.length} slide).`
-          : `🎉 Hoàn tất tự động ${doneCount}/${queueJobs.length} slide! Quay lại Video Studio xem kết quả.`,
+          ? `⏹ Đã dừng (đã hoàn thành ${doneCount}/${queue.length} việc).`
+          : `🎉 Hoàn tất tự động ${doneCount}/${queue.length} việc! Quay lại Video Studio xem kết quả.`,
         autoStop ? 'warn' : 'ok',
       );
     } catch (e) {
-      setStatus(`⚠ Dừng ở slide ${doneCount + 1}: ${e?.message || e}`, 'err');
+      setStatus(`⚠ Dừng ở việc ${doneCount + 1}: ${e?.message || e}`, 'err');
     } finally {
       busy = false;
       autoStop = false;

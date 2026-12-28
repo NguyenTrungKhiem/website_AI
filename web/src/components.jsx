@@ -40,6 +40,20 @@ export const CAPTION_MODES = [
   { value: 'text', label: '✏️ Chữ tuỳ ý', tip: 'In chữ bạn tự nhập lên video (tối đa 40 ký tự)' },
   { value: 'none', label: '🚫 Không chữ', tip: 'Video không có chữ nào trên màn hình' },
 ];
+export const CAPTION_FONTS = [
+  { value: 'serif', label: 'Serif thanh lịch' },
+  { value: 'sans', label: 'Sans-serif đậm rõ' },
+  { value: 'script', label: 'Viết tay mềm mại' },
+  { value: 'editorial', label: 'Editorial thời trang' },
+];
+export const CAPTION_COLORS = [
+  { value: 'white', label: 'Trắng', swatch: '#ffffff' },
+  { value: 'black', label: 'Đen', swatch: '#111827' },
+  { value: 'cream', label: 'Kem ngà', swatch: '#fdf6e3' },
+  { value: 'gold', label: 'Vàng champagne', swatch: '#e5c17b' },
+  { value: 'red', label: 'Đỏ rượu', swatch: '#8b1e24' },
+  { value: 'pink', label: 'Hồng phấn', swatch: '#f4b6c2' },
+];
 export const MAX_CAPTION_TEXT = 40;
 export const cleanCaptionText = (v) => String(v ?? '').replace(/[\r\n\t]+/g, ' ').replace(/["“”„«»`]/g, '').replace(/\s+/g, ' ').slice(0, MAX_CAPTION_TEXT);
 export function CaptionModePicker({ value = 'code', onChange, disabled }) {

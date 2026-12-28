@@ -20,7 +20,7 @@ ALSO KEEP EXACTLY FROM THE SOURCE VIDEO:
 - The same body movement: every gesture, hand movement, sway, step and pose, with identical timing, speed and rhythm. Do not add, skip, slow down or speed up any movement.
 - The same body position and size in the frame, the same distance to the camera, and the same camera framing, angle, zoom and camera movement. If the camera is static in the source, keep it static.
 - The same background, room, lighting direction and color temperature. Do not change or clean up the background.
-- The same body proportions and silhouette as the person in the source.
+- STRICT KOL/KOC BODY LOCK: Do NOT copy the source person's body build. Preserve 1:1 the exact real body proportions, height, build, shoulders, bust/chest, waist, hips, thighs and head-to-body ratio of the KOL/KOC in image 1 in every frame; never slim, flatten, shrink, bulk up or reshape them.
 
 REPLACE:
 - The person's face, head and hair with the model in image 1. Match her face exactly: face shape, jawline, eyes, eyebrows, nose, lips, skin tone and hairstyle. {identity_rule} The EXPRESSIONS and MOUTH MOVEMENTS come from the source; the IDENTITY comes from the model — her mouth and lips form exactly the same shapes as the source mouth at every frame. Keep this same face consistent in every frame, including when she turns her head, is in profile or moves fast. The identity must never change.
@@ -35,7 +35,7 @@ DO NOT:
 
 Output: a photorealistic video with the same duration, aspect ratio and framing as the source video, looking like the model in image 1 performed exactly this lip-sync, mouth movement for mouth movement, wearing the given outfit — and looking like the very same person as in the other shots of this video.`;
 
-const REPLACE_PROMPT = `Keep the person, her face, her exact mouth movements and facial expressions, her motion, the outfit and the camera movement exactly the same as the input video, frame by frame.
+const REPLACE_PROMPT = `Keep the person, their face, their exact body proportions and silhouette, her exact mouth movements and facial expressions, her motion, the outfit and the camera movement exactly the same as the input video, frame by frame.
 Replace only the background and environment with the scene shown in the reference image, with matching lighting, shadows and perspective so it looks naturally filmed there. Do not touch the face or the mouth.`;
 
 // Điền {inputs} / {identity_rule} / {outfit_rule} theo số ảnh thật sự gửi cho đoạn này

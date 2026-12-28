@@ -16,6 +16,7 @@ export const DIRS = {
   tmp: path.join(DATA_DIR, 'tmp'),
   fbConcepts: path.join(DATA_DIR, 'fb-concepts'),
   exportSlides: path.join(DATA_DIR, 'export-slides'),
+  videoMotions: path.join(DATA_DIR, 'video-motions'),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
@@ -73,12 +74,13 @@ const DEFAULT_SETTINGS = {
 // shopBatches: các lô sản phẩm vừa gom từ Shop Shopee đang chờ người dùng làm sạch ảnh
 // bgRotation: con trỏ xoay vòng bối cảnh tăng dần cho từng tab ({ [workflowId]: { cursor, lastPickedIds, updatedAt } })
 // fbConcepts: kho Concept bài post Facebook đã bóc tách & phân tích (tách biệt từng bộ Nam / Nữ)
-const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], jobs: [], audios: [], merges: [], posts: [], runs: [], codes: [], shopeeHistory: [], shopBatches: [], bgRotation: {}, fbConcepts: [] };
+// videoMotions: kho Chuyển động video mẫu từ TikTok / Facebook (tách biệt từng bộ Nam / Nữ)
+const EMPTY = { settings: DEFAULT_SETTINGS, sources: [], clips: [], assets: [], jobs: [], audios: [], merges: [], posts: [], runs: [], codes: [], shopeeHistory: [], shopBatches: [], bgRotation: {}, fbConcepts: [], videoMotions: [] };
 
 // Cài đặt của Gemini API cũ (đã bỏ) -> xoá khỏi db.json cũ
 const REMOVED_SETTINGS = ['resolution', 'task', 'imageModel', 'concurrency'];
 
-const DATA_SUBDIR_RE = /^(?:[A-Za-z]:[\\/]|\/).*?[\\/]data[\\/]((?:sources|clips|assets|cleaned-backgrounds|outputs|audio|merged|tmp|fb-concepts|export-slides)(?:[\\/].*)?)$/i;
+const DATA_SUBDIR_RE = /^(?:[A-Za-z]:[\\/]|\/).*?[\\/]data[\\/]((?:sources|clips|assets|cleaned-backgrounds|outputs|audio|merged|tmp|fb-concepts|export-slides|video-motions)(?:[\\/].*)?)$/i;
 
 function relocatePath(str) {
   const m = str.match(DATA_SUBDIR_RE);

@@ -90,7 +90,7 @@ Please dress this model in the exact outfit shown while preserving her exact nat
 {OUTFIT_BLOCK}
 
 REQUIREMENTS:
-- Keep the model's exact face identity, eye shape, nose, lips, expression, natural body build, shoulder width, waist, height, and skin tone completely unchanged from image 1.
+- Keep the model's exact face identity, eye shape, nose, lips, expression, natural body build, shoulder width, waist, height, and skin tone completely unchanged from image 1. Do NOT slim, flatten, narrow, bulk up, or reshape her natural body silhouette from image 1.
 - Transfer every visible detail of the provided summer swimwear garment accurately: exact colors, fabric texture, straps, tie details, neckline, print pattern, and fit.
 - Stand the model in a clean, natural, straight-facing commercial e-commerce catalog pose (arms relaxed slightly away from sides so the full outfit silhouette is clearly visible).
 - Use a simple, bright, clean light-neutral studio background with even soft commercial catalog lighting so the outfit is crisp and easy to reuse in later outdoor scenes.

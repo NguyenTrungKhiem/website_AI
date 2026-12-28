@@ -202,6 +202,28 @@ export const api = {
   prepareManualConceptAnalysis: (id) => req('POST', `/api/fb-concepts/${id}/prepare-manual-analysis`, {}),
   applyManualConceptAnalysis: (id, rawText) => req('POST', `/api/fb-concepts/${id}/apply-manual-analysis`, { rawText }),
   deleteFbConcept: (id) => req('DELETE', `/api/fb-concepts/${id}`),
+  // Kho Chuyển Động Video Mẫu (TikTok / Facebook / MP4 local) — phân tích 100% qua Chrome Extension ChatGPT Helper
+  videoMotions: (gender = '') => req('GET', gender ? `/api/video-motions?gender=${encodeURIComponent(gender)}` : '/api/video-motions'),
+  importVideoMotions: (body) => req('POST', '/api/video-motions/import', body),
+  uploadVideoMotion: (file, gender = 'female', sourceUrl = '') => {
+    const f = new FormData();
+    f.append('file', file);
+    f.append('gender', gender);
+    if (sourceUrl) f.append('sourceUrl', sourceUrl);
+    return req('POST', '/api/video-motions/upload', f);
+  },
+  reanalyzeVideoMotion: (id) => req('POST', `/api/video-motions/${id}/reanalyze`, {}),
+  applyVideoMotionJson: (id, rawText) => req('POST', `/api/video-motions/${id}/manual-json`, { rawText }),
+  recutVideoMotionBg: (id, sec) => req('POST', `/api/video-motions/${id}/recut-bg`, { sec }),
+  updateVideoMotion: (id, patch) => req('PATCH', `/api/video-motions/${id}`, patch),
+  deleteVideoMotion: (id) => req('DELETE', `/api/video-motions/${id}`),
+  // AI Dancing Smart Patch (so sánh Gốc vs V2V qua Extension ChatGPT + vá đoạn sai 0 credit + nối mượt 4 lớp)
+  getDancePatch: (id) => req('GET', `/api/runs/${id}/dance-patch`),
+  analyzeDancePatch: (id, body = {}) => req('POST', `/api/runs/${id}/dance-patch/analyze`, body),
+  submitDancePatchResult: (id, rawText) => req('POST', `/api/runs/${id}/dance-patch/result`, { rawText }),
+  prepareDancePatch: (id, body) => req('POST', `/api/runs/${id}/dance-patch/prepare`, body),
+  stitchDancePatch: (id, body = {}) => req('POST', `/api/runs/${id}/dance-patch/stitch`, body),
+  restoreDancePatch: (id, usePatched) => req('POST', `/api/runs/${id}/dance-patch/restore`, { usePatched }),
   analyzeFashionGarment: (body) => req('POST', '/api/fashion/analyze-and-prompt', body),
   // Tự động chọn KOL + Xoay vòng bối cảnh + Gom sản phẩm bán chạy từ Shop Shopee
   lookbookAutoSetup: (workflowId, count = 5) =>
