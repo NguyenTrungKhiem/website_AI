@@ -879,13 +879,15 @@ const sceneStage = (k) => ({
     ctx.state.prompt = template;
     ctx.state.codes = looks.map(tagOf);
     const worn = scene.outfits.map((i) => looks[i]);
+    const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
     const job = ctx.ensureJob(`video:scene${k}`, {
       type: 'video',
       imagePaths: images,
       template,
-      videoLabel: `[${worn.map(tagOf).join('+')}] Nam không voice · ${plan.scenes.length === 1 ? `1 phân cảnh ${scene.duration}` : `Phân cảnh ${k}/${plan.scenes.length}`} – ${ctx.assetName(ctx.inputs.model)}`,
+      videoLabel: `[${worn.map(tagOf).join('+')}] Nam không voice · ${plan.scenes.length === 1 ? `1 phân cảnh ${scene.duration}` : `Phân cảnh ${k}/${plan.scenes.length}`}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.model)}`,
       meta: {
         aspectRatio: '9:16',
+        videoEngine,
         flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0],
         flowDuration: scene.duration,
         flowResolution: '720p',
@@ -1048,7 +1050,16 @@ export default {
       default: DEFAULT_MOTION,
     },
     { key: 'duration', label: 'Thời lượng video', options: ALL_DURATIONS.map((d) => ({ value: d, label: d })), default: ALL_DURATIONS[0] },
-    { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0] },
+    {
+      key: 'videoEngine',
+      label: 'Nền tảng tạo video',
+      options: [
+        { value: 'flow', label: 'Google Flow (Mặc định)' },
+        { value: 'muse', label: 'Muse AI (https://muse.ai/ · Playwright)' },
+      ],
+      default: 'flow',
+    },
+    { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0], showFor: { videoEngine: ['flow'] } },
     { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: true },
     { key: 'introBaseOutfit', label: 'Mở đầu mặc đồ mặc định (biến hình từ Ảnh Neo sang trang phục mới)', default: true },
     { key: 'holdProductIntro', label: 'Gửi kèm ảnh sản phẩm rời cho đoạn mở đầu cầm đồ biến hình', default: true },
@@ -1260,10 +1271,15 @@ export default {
         const jobs = Array.from({ length: n }, (_, i) => ctx.job(`video:scene${i + 1}`));
         if (jobs.some((j) => !j?.outputPath)) throw new Error('Thiếu video của một phân cảnh');
         const codes = ctx.stages.scene1?.codes || [];
+        const isMuse = ctx.run.options.videoEngine === 'muse';
+        const shouldRemoveWatermark = isMuse
+          ? (db.settings.watermarkMode === 'brand' && (ctx.run.options.removeWatermark ?? true))
+          : (ctx.run.options.removeWatermark ?? true);
         return ctx.ensureMerge({
           jobIds: jobs.map((j) => j.id),
           name: `[${codes.join('+')}] Video thời trang nam không voice – ${ctx.assetName(ctx.inputs.model)}`,
-          removeWatermark: ctx.run.options.removeWatermark ?? true,
+          removeWatermark: shouldRemoveWatermark,
+          ...(isMuse && !shouldRemoveWatermark ? { watermarkMode: 'off' } : {}),
           keepOriginalAudio: false,
         });
       },

@@ -1010,7 +1010,16 @@ export default {
       inline: true, // giao diện đã có nút "Món dưới là: Quần / Váy" ngay trong khối Đồ bộ (web/src/pages/SetPieces.jsx)
     },
     { key: 'shortsColor', type: 'text', label: 'Chuyển động 5 – màu quần short gym nữ lúc mở đầu', default: 'đỏ', placeholder: 'đỏ, đen, hồng, xám, navy…', maxLength: 30, showFor: { motion: ['motion5set'] } },
-    { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0] },
+    {
+      key: 'videoEngine',
+      label: 'Nền tảng tạo video',
+      options: [
+        { value: 'flow', label: 'Google Flow (Mặc định)' },
+        { value: 'muse', label: 'Muse AI (https://muse.ai/ · Playwright)' },
+      ],
+      default: 'flow',
+    },
+    { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0], showFor: { videoEngine: ['flow'] } },
     { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: true },
     { key: 'introBaseOutfit', label: 'Mở đầu mặc đồ mặc định (biến hình từ Ảnh Neo sang trang phục mới)', default: true },
     { key: 'holdProductIntro', label: 'Gửi kèm ảnh sản phẩm rời cho đoạn mở đầu cầm đồ biến hình', default: true },
@@ -1234,12 +1243,13 @@ export default {
         ctx.state.codes = named.map(tagOf);
         ctx.state.captionMode = captionMode;
         ctx.state.part1Prompt = template;
+        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const job = ctx.ensureJob('video:part1', {
           type: 'video',
           imagePaths: images.p1,
           template,
-          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · ${single ? `1 phân cảnh ${duration}` : 'Part 1'}${motion.set ? ' · đồ bộ' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
-          meta: { aspectRatio: '9:16', flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: duration, flowResolution: '720p', flowVideoAudio: 'mute', codes: named.map((o) => o.code).filter(Boolean), captionMode },
+          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · ${single ? `1 phân cảnh ${duration}` : 'Part 1'}${motion.set ? ' · đồ bộ' : ''}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
+          meta: { aspectRatio: '9:16', videoEngine, flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: duration, flowResolution: '720p', flowVideoAudio: 'mute', codes: named.map((o) => o.code).filter(Boolean), captionMode },
         });
         if (job.status === 'failed') throw ctx.jobError(job);
         if (job.status !== 'done') return 'waiting';
@@ -1316,12 +1326,13 @@ export default {
         ctx.state.part2Prompt = built.part2;
         ctx.state.ranges = built.ranges || null;
         const named = motion.set ? outfits.slice(0, 1) : outfits.slice(1).length ? outfits.slice(1) : outfits;
+        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const job = ctx.ensureJob('video:part2', {
           type: 'video',
           imagePaths: images.p2,
           template: built.part2,
-          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · Part 2${motion.set ? ' · đồ bộ' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
-          meta: { aspectRatio: '9:16', flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: setParts ? setParts.durations[1] : '10s', flowResolution: '720p', flowVideoAudio: 'mute', startFrame: frame },
+          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · Part 2${motion.set ? ' · đồ bộ' : ''}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
+          meta: { aspectRatio: '9:16', videoEngine, flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: setParts ? setParts.durations[1] : '10s', flowResolution: '720p', flowVideoAudio: 'mute', startFrame: frame },
         });
         if (job.status === 'failed') throw ctx.jobError(job);
         if (job.status !== 'done') return 'waiting';
@@ -1355,10 +1366,15 @@ export default {
           }
           if (ctx.state.colorMatch.applied) fileOverrides = { [j2.id]: ctx.state.colorMatch.path };
         }
+        const isMuse = ctx.run.options.videoEngine === 'muse';
+        const shouldRemoveWatermark = isMuse
+          ? (db.settings.watermarkMode === 'brand' && (ctx.run.options.removeWatermark ?? true))
+          : (ctx.run.options.removeWatermark ?? true);
         return ctx.ensureMerge({
           jobIds: single ? [j1.id] : [j1.id, j2.id],
           name: `[${codes.join('+')}] Video thời trang không voice – ${ctx.assetName(ctx.inputs.outfits[0])}`,
-          removeWatermark: ctx.run.options.removeWatermark ?? true,
+          removeWatermark: shouldRemoveWatermark,
+          ...(isMuse && !shouldRemoveWatermark ? { watermarkMode: 'off' } : {}),
           keepOriginalAudio: false,
           fileOverrides,
         });

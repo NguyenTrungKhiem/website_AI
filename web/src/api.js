@@ -247,6 +247,11 @@ export const api = {
   chatgptWebStatus: () => req('GET', '/api/chatgpt-web/status'),
   openChatgptWeb: (url) => req('POST', '/api/chatgpt-web/open', url ? { url } : {}),
   closeChatgptWeb: () => req('POST', '/api/chatgpt-web/close', {}),
+  // Playwright Muse AI Web (profile riêng data/muse-chrome, port 9338)
+  museWebStatus: () => req('GET', '/api/muse-web/status'),
+  openMuseWeb: (url) => req('POST', '/api/muse-web/open', url ? { url } : {}),
+  closeMuseWeb: () => req('POST', '/api/muse-web/close', {}),
+  inspectMuseWeb: () => req('POST', '/api/muse-web/inspect', {}),
   analyzeSunoAudio: (body) => req('POST', '/api/workflows/nhac-suno/analyze-audio', body),
   rebuildSunoPrompt: (body) => req('POST', '/api/workflows/nhac-suno/rebuild-prompt', body),
 

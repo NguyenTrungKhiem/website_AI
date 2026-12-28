@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS = {
   flowVideoAudio: 'flow', // công tắc "Trả về video không có âm thanh" của Flow: 'flow' = để nguyên | 'mute' = bật (video câm) | 'sound' = tắt (có âm thanh) // '10s' | '8s' | '6s' | '4s'
   flowProjectUrl: '', // dự án Flow dùng chung, tự tạo lần đầu
   flowAutoAgree: false, // người dùng tự bật: tự bấm "I agree" ở hộp thoại "Rights to use" mỗi lần tải lên
+  museWebUrl: 'https://muse.ai/', // URL nền tảng tạo video Muse AI (Playwright, profile data/muse-chrome, port 9338)
   aspectRatio: '9:16',
   // Cookie phiên đăng nhập affiliate.shopee.vn (dán từ DevTools) để server gọi thẳng API hoa hồng offer/product, không cần
   // mở tab Chrome (shopeeAffiliate.js). Chỉ lưu trên máy này (data/db.json). Trống = dùng tab affiliate.shopee.vn trong Chrome Flow.

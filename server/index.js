@@ -84,6 +84,7 @@ import {
   deleteVideoMotion,
 } from './videoMotions.js';
 import { chatgptWebStatus, showChatgptWindow, closeChatgptBrowser, DEFAULT_CHATGPT_WEB_URL } from './chatgptWeb.js';
+import { museWebStatus, showMuseWindow, closeMuseBrowser, inspectMuseDom, DEFAULT_MUSE_WEB_URL } from './museWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
 import { fbBrowserStatus, showFbBrowser, closeFbBrowser } from './facebookPostScraper.js';
@@ -280,6 +281,20 @@ app.post('/api/chatgpt-web/open', wrap(async (req, res) => {
 app.post('/api/chatgpt-web/close', wrap(async (req, res) => {
   await closeChatgptBrowser();
   res.json({ ok: true, ...chatgptWebStatus() });
+}));
+// Muse AI Web (Playwright trên profile riêng data/muse-chrome, port 9338)
+app.get('/api/muse-web/status', (req, res) => {
+  res.json(museWebStatus());
+});
+app.post('/api/muse-web/open', wrap(async (req, res) => {
+  res.json({ ok: true, ...(await showMuseWindow(req.body?.url || db.settings.museWebUrl || DEFAULT_MUSE_WEB_URL)) });
+}));
+app.post('/api/muse-web/close', wrap(async (req, res) => {
+  await closeMuseBrowser();
+  res.json({ ok: true, ...museWebStatus() });
+}));
+app.post('/api/muse-web/inspect', wrap(async (req, res) => {
+  res.json({ ok: true, ...(await inspectMuseDom()) });
 }));
 app.post('/api/workflows/nhac-suno/analyze-audio', wrap(async (req, res) => {
   const {

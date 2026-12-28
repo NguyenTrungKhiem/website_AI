@@ -29,6 +29,68 @@ function Field({ s, set, path, label, type = 'text', hint, options }) {
   );
 }
 
+function MuseWebPanel({ s, set }) {
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const refresh = () => api.museWebStatus().then(setStatus).catch(() => {});
+  useEffect(() => { refresh(); }, []);
+  const open = async () => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api.openMuseWeb(s.museWebUrl || 'https://muse.ai/');
+      setStatus(r);
+      setMsg('Đã mở cửa sổ Chrome Muse AI. Đăng nhập tài khoản của bạn 1 lần rồi quay lại chọn Muse AI trong mục Tuỳ chọn.');
+    } catch (e) {
+      setMsg(`Lỗi: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const close = async () => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api.closeMuseWeb();
+      setStatus(r);
+      setMsg('Đã đóng Chrome Muse AI.');
+    } catch (e) {
+      setMsg(`Lỗi: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card stack">
+      <h2>🎬 Muse AI (https://muse.ai/ · Playwright)</h2>
+      <p className="muted small">
+        Chạy bằng hồ sơ Chrome riêng (<code>data/muse-chrome</code>, port <code>9338</code>), độc lập với Google Flow. Mở cửa sổ để đăng nhập 1 lần, sau đó chọn <b>Muse AI</b> ở mục <b>Nền tảng tạo video</b> trong <i>Video bán hàng thời trang không voice (Nữ &amp; Nam)</i>.
+      </p>
+      <div className="grid2">
+        <Field {...{ s, set }} path="museWebUrl" label="URL Muse AI" hint="Mặc định: https://muse.ai/" />
+        <div className="stack" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className={`badge ${status?.browserOpen ? 'green' : 'gray'}`}>
+              {status?.browserOpen ? 'Chrome Muse đang mở' : 'Chrome Muse chưa mở'}
+            </span>
+            {status?.profileExists && <small className="muted">Đã có profile lưu phiên</small>}
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="primary" disabled={busy} onClick={open}>
+              🌐 Mở Chrome Muse AI (đăng nhập)
+            </button>
+            <button type="button" disabled={busy || !status?.browserOpen} onClick={close}>
+              ✖ Đóng Chrome Muse AI
+            </button>
+          </div>
+        </div>
+      </div>
+      {msg && <small className={msg.startsWith('Lỗi:') ? 'err' : 'muted'}>{msg}</small>}
+    </div>
+  );
+}
+
 // Cookie affiliate.shopee.vn để server gọi thẳng API hoa hồng (không cần mở tab Chrome). Nút Thử gọi 1 sản phẩm thật bằng cookie
 // đang gõ (chưa cần Lưu) và báo tên + hoa hồng đọc được, hoặc lý do lỗi (hết hạn / Shopee chặn).
 function ShopeeAffiliatePanel({ s, set }) {
@@ -255,6 +317,8 @@ export default function SettingsPage({ state, refresh }) {
           </span>
         </label>
       </div>
+
+      <MuseWebPanel s={s} set={set} />
 
       <div className="card stack">
         <h2>✨ Xoá Watermark Gemini (Không làm mờ) & Cấu hình Logo riêng</h2>

@@ -712,20 +712,39 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
           }
           const choices = Array.isArray(o.options) && isDuration ? o.options.filter((opt) => allowedDurations.includes(typeof opt === 'string' ? opt : opt.value)) : o.options;
           return Array.isArray(o.options) ? (
-            // Tuỳ chọn dạng chọn 1 trong danh sách (vd. Chuyển động, Mô hình Flow)
-            <label key={o.key} className="row" style={{ gap: 8, alignItems: 'center' }}>
-              <span style={{ flex: '0 0 auto' }}>{o.label}</span>
-              {/* tên chuyển động dài: ô chọn co theo khung, không đẩy cả trang tràn ngang */}
-              <select style={{ flex: '1 1 0', minWidth: 0, maxWidth: '100%' }} value={effectiveOptions[o.key] ?? o.default ?? ''} onChange={(e) => setOptions((s) => ({ ...s, [o.key]: e.target.value }))}>
-                {o.key === 'motion' && selectedVideoMotion && (
-                  <option value={`lib:${selectedVideoMotion.id}`}>🎬 {selectedVideoMotion.title} (Kho mẫu)</option>
-                )}
-                {choices.map((opt) => {
-                  const v = typeof opt === 'string' ? opt : opt.value;
-                  return <option key={v} value={v}>{typeof opt === 'string' ? opt : opt.label}</option>;
-                })}
-              </select>
-            </label>
+            // Tuỳ chọn dạng chọn 1 trong danh sách (vd. Chuyển động, Mô hình Flow, Nền tảng tạo video)
+            <React.Fragment key={o.key}>
+              <label className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <span style={{ flex: '0 0 auto' }}>{o.label}</span>
+                {/* tên chuyển động dài: ô chọn co theo khung, không đẩy cả trang tràn ngang */}
+                <select style={{ flex: '1 1 0', minWidth: 0, maxWidth: '100%' }} value={effectiveOptions[o.key] ?? o.default ?? ''} onChange={(e) => setOptions((s) => ({ ...s, [o.key]: e.target.value }))}>
+                  {o.key === 'motion' && selectedVideoMotion && (
+                    <option value={`lib:${selectedVideoMotion.id}`}>🎬 {selectedVideoMotion.title} (Kho mẫu)</option>
+                  )}
+                  {choices.map((opt) => {
+                    const v = typeof opt === 'string' ? opt : opt.value;
+                    return <option key={v} value={v}>{typeof opt === 'string' ? opt : opt.label}</option>;
+                  })}
+                </select>
+              </label>
+              {o.key === 'videoEngine' && effectiveOptions.videoEngine === 'muse' && (
+                <div className="row between" style={{ gap: 8, flexWrap: 'wrap', padding: '8px 10px', borderRadius: 8, background: 'rgba(56, 189, 248, 0.10)', border: '1px solid rgba(56, 189, 248, 0.35)', alignItems: 'center' }}>
+                  <small className="muted" style={{ flex: '1 1 220px' }}>
+                    🎬 <b>Muse AI (Playwright):</b> Ảnh xem trước 0 credit vẫn tạo trên Google Flow; bước render video sẽ chạy trên Chrome riêng của <code>muse.ai</code> (port <code>9338</code>).
+                  </small>
+                  <button
+                    type="button"
+                    className="small-btn primary"
+                    disabled={busy}
+                    onClick={() => run(async () => {
+                      await api.openMuseWeb(state.settings?.museWebUrl || 'https://muse.ai/');
+                    })}
+                  >
+                    🌐 Mở Chrome Muse AI (đăng nhập)
+                  </button>
+                </div>
+              )}
+            </React.Fragment>
           ) : (
             <label key={o.key} className="check">
               <input type="checkbox" checked={!!options[o.key]} onChange={(e) => setOptions((s) => ({ ...s, [o.key]: e.target.checked }))} />

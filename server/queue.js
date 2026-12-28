@@ -8,6 +8,7 @@ import { db, save, DIRS, newId } from './db.js';
 import { buildMotionPrompt, buildBackgroundPrompt, ensureKolBodyLock, fillTemplate } from './prompts.js';
 import * as flow from './flow.js';
 import * as chatgptWeb from './chatgptWeb.js';
+import * as museWeb from './museWeb.js';
 import { thumbnail, imageThumb } from './ffmpeg.js';
 import { cleanGeminiWatermarkImage } from './geminiWatermark.js';
 
@@ -241,8 +242,10 @@ export function engineName() {
   return db.settings.engine === 'mock' ? 'mock' : 'flow';
 }
 
-function jobEngineBucket(job) {
-  return job?.meta?.imageEngine === 'chatgpt' ? 'chatgpt' : 'flow';
+export function jobEngineBucket(job) {
+  if (job?.meta?.imageEngine === 'chatgpt') return 'chatgpt';
+  if (job?.meta?.videoEngine === 'muse') return 'muse';
+  return 'flow';
 }
 
 export function pump() {
@@ -334,11 +337,12 @@ async function run(job) {
   const { images, prompt: finalPrompt, flowRefs } = prepare(job);
   const isImage = job.type === 'image';
   const isChatgptJob = isImage && job.meta?.imageEngine === 'chatgpt';
+  const isMuseVideoJob = !isImage && job.meta?.videoEngine === 'muse';
   const attempt = {
     n: Math.max(0, ...job.attempts.map((a) => a.n)) + 1, // không dùng length vì có thể đã xoá bớt lần tạo
     prompt: job.prompt,
     finalPrompt,
-    engine: engine === 'mock' ? 'mock' : (isChatgptJob ? 'chatgpt' : engine),
+    engine: engine === 'mock' ? 'mock' : (isChatgptJob ? 'chatgpt' : (isMuseVideoJob ? 'muse' : engine)),
     status: 'running',
     startedAt: Date.now(),
   };
@@ -390,6 +394,18 @@ async function run(job) {
         modelName: job.meta?.chatgptModel || '6.3 Astra',
         thinkingLevel: job.meta?.chatgptEffort || 'Medium',
         url: db.settings.chatgptWebUrl || chatgptWeb.DEFAULT_CHATGPT_WEB_URL,
+        log,
+        onResult,
+        isCancelled,
+      });
+    } else if (isMuseVideoJob) {
+      result = await museWeb.generateMuseVideo({
+        images,
+        prompt: finalPrompt,
+        duration: settings.flowDuration || '10s',
+        aspectRatio: settings.aspectRatio || '9:16',
+        url: db.settings.museWebUrl || museWeb.DEFAULT_MUSE_WEB_URL,
+        outputFile,
         log,
         onResult,
         isCancelled,
