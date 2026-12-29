@@ -33,12 +33,13 @@ export function neutralizeGarmentTerms(raw) {
     .replace(/\bswings?\s+(?:the\s+)?(?:dresses|skirts|garments|outfits)\b[^,.;]*/gi, 'shifts weight gently side-to-side')
     .replace(/\b(?:pushes?|pulls?)\s+(?:the\s+)?(?:dress|skirt|gown|garment|outfit)\s+(?:toward|in front of)\s+(?:the\s+)?(?:camera|body|her|him)[^,.;]*/gi, 'steps slightly closer with relaxed posture');
 
-  // 3. Động tác đặc thù vạt váy / dây vai / cổ áo / ve áo / khoá kéo -> động tác tay/thân trung tính
+  // 3. CHỈ trung tính hóa tên bộ phận đặc thù loại trang phục (vd. "skirt hem", "dress straps")
+  //    NHƯNG GIỮ NGUYÊN 100% động tác tay/cơ thể/phụ kiện thật (kéo khóa sau lưng, nhấc vạt, cài cúc, búi tóc, đeo bông tai, cài vòng tay...).
   s = s
-    .replace(/\b(?:lifts?|pinches?|holds?|sways?|fluffs?|spreads?|tugs?|grabs?|raises?)\s+(?:the\s+)?(?:right\s+|left\s+)?(?:skirt|dress|gown)\s+hem(?:\s+slightly|\s+out\s+to\s+the\s+side)?/gi, 'rests one hand lightly near the side hip and shifts weight gracefully')
-    .replace(/\b(?:touches?|adjusts?|smooths?|slides?\s+fingers\s+(?:along|over))\s+(?:the\s+)?(?:dress\s+|shoulder\s+)?straps?\b/gi, 'raises fingers lightly near the collarbone and shoulder line')
-    .replace(/\b(?:opens?|buttons?|unbuttons?|zips?|unzips?|adjusts?|holds?)\s+(?:the\s+|her\s+|his\s+)?(?:outer\s+)?(?:jacket|blazer|cardigan|coat|collar|lapels?|placket|hoodie\s+strings?|zipper)\b/gi, 'raises fingers lightly near the collarbone and shoulder line')
-    .replace(/\b(?:adjusts?|touches?)\s+(?:the\s+)?(?:shawl|scarf)\b/gi, 'raises one hand lightly near the shoulder');
+    .replace(/(?<![\p{L}\p{N}])(?:skirt|dress|gown|áo\s+dài|ao\s+dai)\s+hem\b/giu, 'lower side fabric of the outfit')
+    .replace(/\b(?:dress|shoulder)\s+straps?\b/gi, 'shoulder line of the outfit')
+    .replace(/\bstraps?\b/gi, 'shoulder line')
+    .replace(/(?<![\p{L}\p{N}])(?:áo\s+dài|ao\s+dai)(?![\p{L}\p{N}])/giu, 'the outfit');
 
   // 4. Thay thế danh từ loại trang phục cụ thể (giữ cụm từ chung "the outfit")
   s = s.replace(/\b(?:evening gown|ball gown|maxi dress|mini dress|midi dress|party dress|long dress|short dress|dress|dresses|gown|mini skirt|pleated skirt|long skirt|skirt|skirts|jeans|denim|trousers|pants|shorts|leggings|hoodie|sweater|blouse|cardigan|blazer|trench coat|coat|jacket|shawl|jumpsuit|romper)\b/gi, 'the outfit');
@@ -46,6 +47,7 @@ export function neutralizeGarmentTerms(raw) {
   // 5. Dọn lặp từ do thay thế
   s = s
     .replace(/\b(the|her|his|this|that|a|an)\s+the\s+outfit\b/gi, (_, det) => `${det} outfit`)
+    .replace(/\bof\s+the\s+outfit\s+of\s+the\s+outfit\b/gi, 'of the outfit')
     .replace(/\bthe\s+the\s+/gi, 'the ')
     .replace(/\bher\s+her\s+/gi, 'her ')
     .replace(/\bhis\s+his\s+/gi, 'his ')
@@ -108,19 +110,31 @@ ${metaLines ? `\n${metaLines}\n` : ''}
 NHIỆM VỤ QUAN TRỌNG:
 1. Chỉ phân tích **CHUYỂN ĐỘNG CƠ THỂ, ĐỘNG TÁC TAY/CHÂN/ĐẦU, HƯỚNG NHÌN, CỠ CẢNH & GÓC MÁY, NHỊP JUMP CUT / MATCH CUT, VÀ ĐẶC ĐIỂM BỐI CẢNH**.
 2. KHÔNG sao chép khuôn mặt, kiểu tóc, **vóc dáng/số đo cơ thể**, màu sắc/hoạ tiết trang phục gốc (vì Google Flow sẽ thay bằng khuôn mặt + **đúng vóc dáng thật 1:1** của KOL \`{MODEL}\` và trang phục \`{OUTFIT}\`/\`{BACK}\` của tôi).
-3. **QUY TẮC TRUNG TÍNH TRANG PHỤC (OUTFIT-AGNOSTIC — CỰC KỲ QUAN TRỌNG):**
-   - Kịch bản này sẽ dùng lại cho **MỌI loại outfit** (váy liền, chân váy + áo, áo + quần, đồ bộ, áo khoác...).
-   - **TUYỆT ĐỐI CẤM** nhắc tên loại trang phục gốc trong \`promptEn\`, \`part1PromptEn\`, \`part2PromptEn\`, \`actionVi\`, \`summaryVi\` (KHÔNG viết: \`dress\`, \`gown\`, \`skirt\`, \`skirt hem\`, \`jeans\`, \`trousers\`, \`pants\`, \`shorts\`, \`blazer\`, \`jacket\`, \`cardigan\`, \`straps\`, \`collar\`, \`zipper\`, \`hanger\`, \`vạt váy\`, \`dây váy\`, \`móc treo\`).
-   - Thay mọi động tác cầm/vuốt đồ cụ thể thành **động tác cơ thể trung tính** áp dụng được cho mọi bộ đồ: \`rests one hand near the side hip\`, \`raises fingers lightly near the collarbone/shoulder line\`, \`smooths gently along the waistline\`, \`turns to showcase the {BACK} back silhouette\`.
+3. **QUY TẮC TRUNG TÍNH LOẠI TRANG PHỤC — NHƯNG PHẢI GIỮ NGUYÊN 100% ĐỘNG TÁC CHI TIẾT:**
+   - Kịch bản này sẽ dùng lại cho **MỌI loại outfit** (váy liền, chân váy + áo, áo + quần, áo dài, đồ bộ, áo khoác...).
+   - **CHỈ trung tính hóa TÊN LOẠI TRANG PHỤC GỐC** (không viết: \`dress\`, \`gown\`, \`skirt\`, \`áo dài\`, \`jeans\`, \`trousers\`, \`pants\`, \`blazer\`, \`jacket\`, \`cardigan\`, \`straps\`, \`hanger\`, \`vạt váy\`, \`dây váy\`, \`móc treo\`) → thay bằng \`the outfit\`, \`the lower side fabric of the outfit\`, \`the back closure of the outfit\`, \`the shoulder line of the outfit\`.
+   - **TUYỆT ĐỐI KHÔNG ĐƯỢC XOÁ HOẶC LÀM MỜ HÀNH ĐỘNG TAY / ĐẠO CỤ THẬT** thấy trong Contact Sheet! Phải tả ĐẦY ĐỦ, CỤ THỂ từng thao tác nhỏ:
+     - Kéo khóa sau lưng từ eo lên gáy → viết rõ \`zips up the back closure of {OUTFIT} from waist toward the nape\`.
+     - Búi tóc / buộc tóc cao sau gáy → viết rõ \`gathers and pins her hair up into a neat bun\`.
+     - Dặm phấn cushion / soi gương hộp phấn → viết rõ \`holds an open round compact cushion mirror and dabs powder puff on cheek\`.
+     - Chuốt mascara → viết rõ \`applies mascara wand to her upper eyelashes\`.
+     - Đeo / gắn bông tai → viết rõ \`puts on and fastens earrings on her earlobes\`.
+     - Cài vòng tay ngọc trai / đồng hồ → viết rõ \`fastens a bracelet around her left wrist\`.
+     - Cầm ví clutch / túi xách / tựa tay vào cửa tủ kính / lan can → tả đúng vật và tư thế tay.
+     - Nhấc nhẹ vạt bên hông khoe độ rủ → viết rõ \`lightly lifts and sweeps out the lower side fabric of {OUTFIT}\`.
 4. **ĐOẠN MỞ ĐẦU CẦM ĐỒ BIẾN HÌNH (NẾU CÓ):**
    - Nếu video gốc mở đầu bằng cảnh người mẫu cầm / giơ sản phẩm lên rồi jump cut biến hình sang đã mặc sẵn đồ: hãy **giữ đúng beat mở đầu cầm \`{OUTFIT}\`** (dùng từ chung \`the garment / {OUTFIT}\`, KHÔNG gọi tên loại váy/áo/quần), sau đó dùng beat tiếp theo là \`clean jump cut revealing {MODEL} wearing {OUTFIT}\`.
    - Nếu video gốc đã mặc sẵn ngay từ 0.0s thì giữ mặc sẵn từ 0.0s.
-5. **VIẾT GỌN SẮC NÉT & TẢ RÕ BƯỚC TIẾN GẦN MÁY:**
-   - Mỗi beat \`promptEn\` chỉ viết **1–2 câu hành động cơ thể trực tiếp**. **KHÔNG** lặp lại câu \`"Silent, mouth closed, no dialogue, no lip-sync, no text overlay."\` ở cuối từng beat (hệ thống tự thêm chung 1 lần ở cuối prompt).
+5. **GIỮ ĐÚNG MỐC GIÂY THẬT & TẢ RÕ BƯỚC TIẾN GẦN MÁY:**
+   - **KHÔNG nén video 16s / 20s / 30s xuống 15.0s!** Hãy ghi mốc giây THẬT từ \`0.0s\` tới đúng \`${fmtSec(durationSec)}s\` (hệ thống sẽ tự tách thành nhiều đoạn ≤ 10s theo đúng ranh giới động tác).
+   - Mỗi beat \`promptEn\` viết **1–2 câu hành động cơ thể + đạo cụ sắc nét, cụ thể** (KHÔNG viết chung chung kiểu "delicate accessory adjustment"). **KHÔNG** lặp lại câu \`"Silent, mouth closed, no dialogue, no lip-sync, no text overlay."\` ở cuối từng beat (hệ thống tự thêm chung 1 lần ở cuối prompt).
    - **KHÔNG** viết câu meta kiểu \`"Camera motion and exact cut points are inferred from sampled frames."\` trong \`cameraStyle\`.
    - Mỗi khi chuyển từ toàn thân (\`full-body\`) sang trung cảnh gần hơn (\`medium-full\` / \`waist-up\` / \`close-up\`), PHẢI tả rõ động tác bước chân vật lý: ví dụ \`walks 2-3 smooth steps forward closer to the camera\`.
 6. Video tạo ra là video IM LẶNG (no voice, no lip-sync, mouth closed, no on-screen text/subtitles) và **PHẢI giữ nguyên 1:1 vóc dáng thật của KOL/KOC trong \`{MODEL}\`** (không bóp dáng, không làm gầy/phẳng/phóng đại).
 7. Chọn **bestBackgroundSec**: mốc giây nào thấy bối cảnh rõ, thoáng, dễ xoá người nhất (ưu tiên góc rộng, ít bị che mặt nền).
+   - **introBaseOutfit**: \`true\` CHỈ KHI video gốc mở đầu bằng đồ mặc định/đồ thường rồi biến hình sang trang phục mới; \`false\` nếu ngay giây 0.0s đã mặc sẵn sản phẩm.
+   - **holdProductIntro**: \`true\` CHỈ KHI giây 0.0s nhân vật cầm/giơ sản phẩm rời lên trước khi biến hình (đi kèm \`introBaseOutfit: true\`).
+   - **startsFromBack**: \`true\` nếu giây 0.0s bắt đầu ở tư thế quay lưng về máy quay.
 8. Trong **promptEn** và **part1PromptEn** / **part2PromptEn**, dùng đúng placeholder \`{MODEL}\`, \`{OUTFIT}\`, \`{BACK}\`, \`{BG}\` và viết cho ${who}. Ngôn từ lịch sự, an toàn cho Google Flow (không nhắc từ nhạy cảm).
 
 CHỈ TRẢ VỀ DUY NHẤT 1 BLOCK JSON HỢP LỆ (không viết thêm chữ giải thích ngoài JSON):
@@ -134,6 +148,9 @@ CHỈ TRẢ VỀ DUY NHẤT 1 BLOCK JSON HỢP LỆ (không viết thêm chữ g
   "recommendedDurationSec": 10,
   "hasBackView": true,
   "hasBag": false,
+  "introBaseOutfit": false,
+  "holdProductIntro": false,
+  "startsFromBack": false,
   "cameraStyle": "handheld steady portrait 9:16, eye-level slight slow push-in",
   "backgroundDescriptionEn": "Short English description of lighting and setting atmosphere",
   "beats": [
@@ -327,7 +344,7 @@ export function parseMotionAnalysisJson(rawText, { durationSec = 10, gender = 'f
   const summaryVi = String(data.summaryVi || '').trim().slice(0, 260)
     || beats.slice(0, 6).map((b) => b.actionVi.slice(0, 40)).join(' → ');
 
-  return {
+  const baseParsed = {
     title,
     summaryVi,
     vibe: String(data.vibe || 'thanh lịch').trim().slice(0, 60),
@@ -336,11 +353,204 @@ export function parseMotionAnalysisJson(rawText, { durationSec = 10, gender = 'f
     recommendedDurationSec,
     hasBackView: typeof data.hasBackView === 'boolean' ? (data.hasBackView || detectedBack) : detectedBack,
     hasBag: typeof data.hasBag === 'boolean' ? data.hasBag : detectedBag,
+    ...(typeof data.introBaseOutfit === 'boolean' ? { introBaseOutfit: data.introBaseOutfit } : {}),
+    ...(typeof data.holdProductIntro === 'boolean' ? { holdProductIntro: data.holdProductIntro } : {}),
+    ...(typeof data.startsFromBack === 'boolean' ? { startsFromBack: data.startsFromBack } : {}),
     cameraStyle: sanitizeFlowMotionText(data.cameraStyle || 'steady vertical 9:16 portrait camera, natural light'),
     backgroundDescriptionEn: sanitizeFlowMotionText(data.backgroundDescriptionEn || ''),
     beats,
     part1PromptEn,
     part2PromptEn,
+  };
+  const profile = deriveMotionOptionProfile(baseParsed);
+  return {
+    ...baseParsed,
+    introBaseOutfit: profile.introBaseOutfit,
+    holdProductIntro: profile.holdProductIntro,
+    startsFromBack: profile.startsFromBack,
+  };
+}
+
+/**
+ * Làm tròn thời lượng 1 phân cảnh con về bước giây hợp lệ của Engine (vd. Omni 1.1: [4, 6, 8, 10]; Omni 1.2 / Muse: số nguyên 4..10).
+ */
+export function snapPartDurationSec(sec, { allowedSec = null, minSec = 4, maxSec = 10 } = {}) {
+  const n = Math.max(minSec, Math.min(maxSec, Number(sec) || minSec));
+  if (Array.isArray(allowedSec) && allowedSec.length) {
+    const sorted = allowedSec.map(Number).filter((x) => Number.isFinite(x) && x >= minSec && x <= maxSec).sort((a, b) => a - b);
+    if (sorted.length) {
+      // Ưu tiên làm tròn lên để không bị thiếu/nén nhịp; nếu vượt nấc lớn nhất thì lấy nấc lớn nhất.
+      const ceilPick = sorted.find((x) => x + 0.25 >= n);
+      if (ceilPick != null) return ceilPick;
+      return sorted.at(-1);
+    }
+  }
+  return Math.max(minSec, Math.min(maxSec, Math.round(n)));
+}
+
+/**
+ * Tự động chia kịch bản chuyển động dài (> 10.5s) thành tối đa 3 phân cảnh con ≤ 10s
+ * cắt đúng ranh giới giữa 2 beat (không bao giờ cắt ngang 1 động tác).
+ * - <= 10.5s: 1 đoạn (4..10s)
+ * - 10.6–20.5s: 2 đoạn (10s + phần còn lại, vd 16.3s -> 10s + 6s)
+ * - 20.6s+: 3 đoạn (10s + 10s + phần còn lại, vd 27.4s -> 10s + 10s + 7s hoặc 8s trên Omni 1.1)
+ */
+export function splitMotionIntoParts(motion = {}, { maxPartSec = 10, maxParts = 3, allowedSec = null } = {}) {
+  const rawBeats = Array.isArray(motion?.beats)
+    ? motion.beats
+        .map((b) => {
+          const startSec = Math.max(0, Number(b?.startSec) || 0);
+          const endSec = Math.max(startSec + 0.2, Number(b?.endSec) || startSec + 1);
+          return {
+            ...b,
+            startSec: Math.round(startSec * 10) / 10,
+            endSec: Math.round(endSec * 10) / 10,
+          };
+        })
+        .sort((a, b) => a.startSec - b.startSec)
+    : [];
+  const maxBeatEnd = rawBeats.length ? Math.max(...rawBeats.map((b) => b.endSec)) : 0;
+  const rawTotal = Math.max(Number(motion?.durationSec) || 0, maxBeatEnd, 4);
+
+  const rebaseBeats = (slice, origStart, origEnd, targetDur) => {
+    if (!slice.length) return [];
+    const span = Math.max(0.5, origEnd - origStart);
+    const scale = targetDur / span;
+    return slice.map((b) => {
+      const a = Math.max(0, (b.startSec - origStart) * scale);
+      const c = Math.min(targetDur, Math.max(a + 0.2, (b.endSec - origStart) * scale));
+      return {
+        ...b,
+        startSec: Math.round(a * 10) / 10,
+        endSec: Math.round(c * 10) / 10,
+      };
+    });
+  };
+
+  if (rawTotal <= maxPartSec + 0.5 || rawBeats.length < 2) {
+    const dur = snapPartDurationSec(rawTotal, { allowedSec, minSec: 4, maxSec: maxPartSec });
+    const origEnd = Math.max(maxBeatEnd, dur > 0 ? Math.min(rawTotal, dur) : 4, 0.5);
+    return {
+      partCount: 1,
+      totalSec: dur,
+      rawTotalSec: Math.round(rawTotal * 10) / 10,
+      parts: [{
+        index: 0,
+        durationSec: dur,
+        duration: `${dur}s`,
+        origStartSec: 0,
+        origEndSec: Math.round(Math.max(maxBeatEnd, rawTotal) * 10) / 10,
+        beats: rawBeats.length ? rebaseBeats(rawBeats, 0, Math.max(maxBeatEnd, 0.5), dur) : [],
+      }],
+    };
+  }
+
+  const partCount = Math.min(maxParts, rawBeats.length, Math.max(2, Math.ceil(rawTotal / maxPartSec)));
+  // Chọn các chỉ số ranh giới splitIdx sao cho beats[splitIdx - 1].endSec gần k * maxPartSec nhất
+  const splits = [0];
+  let prev = 0;
+  for (let k = 1; k < partCount; k++) {
+    const targetCut = Math.min(rawTotal - 1, k * maxPartSec);
+    const minIdx = prev + 1;
+    const maxIdx = rawBeats.length - (partCount - k);
+    let bestIdx = minIdx;
+    let bestDist = Infinity;
+    for (let idx = minIdx; idx <= maxIdx; idx++) {
+      const boundaryTime = Number(rawBeats[idx - 1].endSec);
+      const dist = Math.abs(boundaryTime - targetCut);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+    }
+    splits.push(bestIdx);
+    prev = bestIdx;
+  }
+  splits.push(rawBeats.length);
+
+  const parts = [];
+  for (let i = 0; i < partCount; i++) {
+    const slice = rawBeats.slice(splits[i], splits[i + 1]);
+    const origStart = i === 0 ? 0 : slice[0].startSec;
+    const origEnd = Math.max(slice.at(-1).endSec, origStart + 1);
+    const isLast = i === partCount - 1;
+    const rawRem = rawTotal - maxPartSec * (partCount - 1);
+    const durationSec = isLast
+      ? snapPartDurationSec(rawRem, { allowedSec, minSec: 4, maxSec: maxPartSec })
+      : snapPartDurationSec(maxPartSec, { allowedSec, minSec: 4, maxSec: maxPartSec });
+    parts.push({
+      index: i,
+      durationSec,
+      duration: `${durationSec}s`,
+      origStartSec: Math.round(origStart * 10) / 10,
+      origEndSec: Math.round(origEnd * 10) / 10,
+      beats: rebaseBeats(slice, origStart, origEnd, durationSec),
+    });
+  }
+
+  return {
+    partCount: parts.length,
+    totalSec: parts.reduce((sum, p) => sum + p.durationSec, 0),
+    rawTotalSec: Math.round(rawTotal * 10) / 10,
+    parts,
+  };
+}
+
+/**
+ * Tự suy luận bộ tuỳ chọn (hồ sơ option) phù hợp nhất cho từng chuyển động trong kho:
+ * - `introBaseOutfit`: true nếu mở đầu mặc đồ mặc định / cầm đồ biến hình; false nếu mặc sẵn sản phẩm từ 0.0s.
+ * - `holdProductIntro`: true nếu cần đính kèm ảnh sản phẩm rời cho đoạn mở đầu cầm đồ (chỉ bật khi introBaseOutfit = true).
+ * - `startsFromBack`: true nếu giây 0.0s mở đầu ở góc quay lưng (không phải biến hình).
+ * - `autoSplitParts` / `partCount` / `splitPlan`: kế hoạch tự động tách nhiều đoạn ≤10s cho video > 10.5s.
+ * Giá trị boolean lưu tường minh trên motion (nếu người dùng đã tự chỉnh & lưu) luôn được ưu tiên.
+ */
+export function deriveMotionOptionProfile(motion = {}) {
+  const beats = Array.isArray(motion?.beats) ? motion.beats : [];
+  const holdInfo = detectIntroHoldProduct(motion);
+  const b0 = beats[0] || {};
+  const b0Text = `${b0.promptEn || ''} ${b0.actionVi || ''}`;
+  const explicitAlreadyWearing = /already wearing|mặc sẵn|đã mặc sẵn/i.test(b0Text) && !holdInfo.hasHoldIntro;
+  const explicitBaseOutfit = !explicitAlreadyWearing && (
+    holdInfo.hasHoldIntro ||
+    /plain base clothes|casual base outfit|đồ mặc định|biến hình|thay đồ/i.test(b0Text)
+  );
+  const introBaseOutfit = typeof motion?.introBaseOutfit === 'boolean'
+    ? motion.introBaseOutfit
+    : Boolean(explicitBaseOutfit);
+  const holdProductIntro = introBaseOutfit
+    ? (typeof motion?.holdProductIntro === 'boolean' ? motion.holdProductIntro : Boolean(holdInfo.hasHoldIntro))
+    : false;
+  const startsFromBack = typeof motion?.startsFromBack === 'boolean'
+    ? motion.startsFromBack
+    : (!introBaseOutfit && (b0.shot === 'back-view' || /back (?:fully |turned |is )?to (?:the )?camera|rear view|from behind|quay lưng/i.test(b0Text)));
+  const hasBackView = Boolean(motion?.hasBackView || startsFromBack);
+  const hasBag = Boolean(motion?.hasBag);
+  const effectiveDur = Number(motion?.durationSec) || holdInfo.baseMax || 0;
+  const duration = (Number(motion?.recommendedDurationSec) >= 12 || (!motion?.recommendedDurationSec && effectiveDur >= 12))
+    ? '15s'
+    : '10s';
+  const useMotionBackground = motion?.useMotionBackground !== false;
+  const split = splitMotionIntoParts(motion, { maxPartSec: 10, maxParts: 3 });
+  const autoSplitParts = split.partCount > 1;
+  const splitPlan = split.parts.map((p) => ({
+    index: p.index,
+    durationSec: p.durationSec,
+    duration: p.duration,
+    beatCount: p.beats.length,
+    origStartSec: p.origStartSec,
+    origEndSec: p.origEndSec,
+  }));
+  return {
+    introBaseOutfit,
+    holdProductIntro,
+    startsFromBack,
+    hasBackView,
+    hasBag,
+    duration,
+    useMotionBackground,
+    autoSplitParts,
+    partCount: split.partCount,
+    splitPlan,
   };
 }
 
@@ -391,11 +601,21 @@ export function compileMotionBeatsToPrompt({
   heldProductTag = null,
   cutBeatIndex = -1,
   gender = 'female',
+  customBeats = null,
 } = {}) {
   const sec = Math.max(4, Number(targetSec) || 10);
   let lines = [];
 
-  if (source === 'part2' && motion?.part2PromptEn) {
+  if (Array.isArray(customBeats) && customBeats.length) {
+    lines = customBeats.map((b, idx) => ({
+      a: Math.max(0, Number(b.startSec) || 0),
+      b: Math.max((Number(b.startSec) || 0) + 0.2, Number(b.endSec) || (Number(b.startSec) || 0) + 1.5),
+      text: sanitizeFlowMotionText(b.promptEn || b.actionVi || ''),
+      actionVi: String(b.actionVi || ''),
+      shot: String(b.shot || 'medium-full'),
+      index: idx,
+    }));
+  } else if (source === 'part2' && motion?.part2PromptEn) {
     lines = parsePromptTextToBeats(motion.part2PromptEn, sec).map((b, idx) => ({
       a: b.startSec,
       b: b.endSec,

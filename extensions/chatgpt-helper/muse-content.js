@@ -1,4 +1,4 @@
-// Video Studio – Muse AI Helper (v1.3.0)
+// Video Studio – Muse AI Helper (v1.3.2)
 // Chạy trực tiếp bên trong tab https://muse.ai/ cá nhân của bạn (đã bật VPN Mỹ & đăng nhập sẵn).
 // KHÔNG BAO GIỜ mở cửa sổ hay tab mới.
 (() => {
@@ -242,21 +242,110 @@
     return 'enter';
   }
 
-  function collectVideoCandidates() {
-    const out = [];
+  const UI_MASCOT_URL_RE = /mascot|avatar|plush|buddy|character|loading|spinner|thinking|idle|onboarding|intro|hero|banner|promo|placeholder|\/assets\/|\/static\/|_next\/static|\/public\/|\/icons?\/|\/ui\//i;
+
+  function isLikelyMascotOrUiVideo(info, wantPortrait = true) {
+    if (UI_MASCOT_URL_RE.test(info.src || '')) return true;
+    const w = Number(info.width || 0);
+    const h = Number(info.height || 0);
+    if (!info.isLink) {
+      if (w > 0 && w < 160) return true;
+      if (h > 0 && h < 160) return true;
+      const rw = Number(info.rectW || 0);
+      const rh = Number(info.rectH || 0);
+      if (rw > 0 && rh > 0 && rw < 80 && rh < 80) return true;
+      if (rw === 0 && rh === 0 && !info.inDialog) return true;
+      if (w > 0 && h > 0 && Math.abs(w / h - 1) < 0.08 && (w <= 512 || (info.loop && !info.controls))) {
+        return true;
+      }
+      if (wantPortrait && w > 0 && h > 0 && h < w * 1.15) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function collectVideoCandidates(task = null) {
+    const wantPortrait = !task?.aspectRatio || task.aspectRatio === '9:16';
+    const valid = [];
+    const skipped = [];
+    let domOrder = 0;
+
     const videos = deepQueryAll('video');
     for (const v of videos) {
       if (v.closest('#vs-muse-helper-root')) continue;
       const srcEl = v.querySelector('source');
       const src = v.currentSrc || v.src || srcEl?.src || '';
       if (!src) continue;
+      const r = v.getBoundingClientRect();
+      const inDialog = Boolean(v.closest('[role="dialog"], [aria-modal="true"], .modal, .lightbox, [class*="modal" i], [class*="preview" i], [class*="lightbox" i]'));
       const w = v.videoWidth || 0;
       const h = v.videoHeight || 0;
-      if (w > 0 && w < 120) continue; // bỏ icon/avatar video rất nhỏ
-      const fp = `${src}|${w}x${h}`;
-      out.push({ src, width: w, height: h, duration: v.duration || 0, readyState: v.readyState || 0, fingerprint: fp });
+      const item = {
+        src,
+        width: w,
+        height: h,
+        duration: Number(v.duration || 0),
+        readyState: v.readyState || 0,
+        loop: !!v.loop,
+        autoplay: !!v.autoplay,
+        controls: !!v.controls,
+        muted: !!v.muted,
+        rectW: Math.round(r.width || 0),
+        rectH: Math.round(r.height || 0),
+        inDialog,
+        isLink: false,
+        domOrder: domOrder++,
+        fingerprint: `${src}|${w}x${h}`,
+      };
+      if (isLikelyMascotOrUiVideo(item, wantPortrait)) {
+        skipped.push(item);
+      } else {
+        valid.push(item);
+      }
     }
-    return out;
+
+    // Fallback: thẻ <a> download / link trực tiếp .mp4 / .webm (trường hợp Muse AI chưa mount <video> kết quả)
+    const links = deepQueryAll('a[download], a[href*=".mp4"], a[href*=".webm"]');
+    for (const a of links) {
+      if (a.closest('#vs-muse-helper-root')) continue;
+      const href = a.href || a.getAttribute('href') || '';
+      if (!href || !/^https?:|^blob:/i.test(href)) continue;
+      if (UI_MASCOT_URL_RE.test(href)) continue;
+      if (valid.some((x) => x.src === href)) continue;
+      const inDialog = Boolean(a.closest('[role="dialog"], [aria-modal="true"], .modal, .lightbox, [class*="modal" i], [class*="preview" i], [class*="lightbox" i]'));
+      valid.push({
+        src: href,
+        width: 0,
+        height: 0,
+        duration: 0,
+        readyState: 4,
+        loop: false,
+        autoplay: false,
+        controls: true,
+        muted: false,
+        rectW: 0,
+        rectH: 0,
+        inDialog,
+        isLink: true,
+        domOrder: domOrder++,
+        fingerprint: `${href}|link`,
+      });
+    }
+
+    return { valid, skipped };
+  }
+
+  function pickBestVideoCandidate(valid) {
+    if (!Array.isArray(valid) || !valid.length) return null;
+    const score = (c) => {
+      const dialogTier = c.inDialog ? 1000 : 0;
+      const mediaTier = !c.isLink ? (c.height > c.width && c.width > 0 ? 200 : 100) : 0;
+      return dialogTier + mediaTier;
+    };
+    return valid
+      .slice()
+      .sort((a, b) => score(b) - score(a) || b.domOrder - a.domOrder)[0];
   }
 
   async function blobUrlToDataUrl(blobUrl) {
@@ -274,7 +363,7 @@
 
   async function uploadVideoToStudio(jobId, videoSrc, label) {
     const safeName = `${String(label || jobId).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48)}.mp4`;
-    const note = `Tự động lấy từ tab Muse AI (Extension v1.3.0)`;
+    const note = `Tự động lấy từ tab Muse AI (Extension v1.3.2)`;
 
     if (/^https?:/i.test(videoSrc)) {
       setStatus('📤 Đang tải & gửi video MP4 về Video Studio…');
@@ -302,7 +391,7 @@
     return r2;
   }
 
-  async function waitForNewVideo(beforeSet, timeoutMs = VIDEO_TIMEOUT_MS) {
+  async function waitForNewVideo(beforeSet, task = null, timeoutMs = VIDEO_TIMEOUT_MS) {
     const start = Date.now();
     let lastFp = '';
     let stableHits = 0;
@@ -311,11 +400,12 @@
       if (!state.autoTrack && state.busy === 'auto') {
         throw new Error('Đã dừng theo dõi tự động.');
       }
-      const cands = collectVideoCandidates().filter(
+      const { valid } = collectVideoCandidates(task);
+      const cands = valid.filter(
         (c) => !beforeSet.has(c.src) && !state.submittedFingerprints.has(c.fingerprint)
       );
       if (cands.length) {
-        const newest = cands[cands.length - 1];
+        const newest = pickBestVideoCandidate(cands);
         const ready = newest.readyState >= 1 || /^https?:/i.test(newest.src);
         if (ready && newest.fingerprint === lastFp) {
           stableHits += 1;
@@ -325,10 +415,12 @@
           stableHits = ready ? 1 : 0;
         }
         const elapsed = Math.round((Date.now() - start) / 1000);
-        setStatus(`🎬 Thấy video mới (${elapsed}s) — đang đợi ổn định (${stableHits}/2)…`);
+        const dim = newest.width > 0 ? `${newest.width}×${newest.height}` : 'video';
+        const dur = newest.duration > 0 ? ` · ${Math.round(newest.duration)}s` : '';
+        setStatus(`🎬 Thấy video mới (${dim}${dur} · ${elapsed}s) — đang đợi ổn định (${stableHits}/2)…`);
       } else {
         const elapsed = Math.round((Date.now() - start) / 1000);
-        setStatus(`⏳ Đang chờ Muse AI render video… (${elapsed}s)`);
+        setStatus(`⏳ Đang chờ Muse AI render video 9:16… (${elapsed}s)`);
       }
       await sleep(VIDEO_POLL_MS);
     }
@@ -358,9 +450,9 @@
     state.busy = 'auto';
     render();
     try {
-      const beforeSet = new Set(collectVideoCandidates().map((c) => c.src));
+      const beforeSet = new Set(collectVideoCandidates(task).valid.map((c) => c.src));
       await fillTask(task, { autoSubmit: true });
-      const newVideo = await waitForNewVideo(beforeSet);
+      const newVideo = await waitForNewVideo(beforeSet, task);
       await uploadVideoToStudio(task.id, newVideo.src, task.label);
       state.submittedFingerprints.add(newVideo.fingerprint);
       setStatus(`✅ Đã gửi video xong cho "${task.label}"!`);
@@ -403,11 +495,21 @@
       buttons: deepQueryAll('button, [role="button"]').filter((el) => keep(el) && isVisible(el)).slice(0, 40).map(describe),
       videos: deepQueryAll('video').filter(keep).slice(0, 15).map((v) => ({
         ...describe(v),
+        className: String(v.className || '').slice(0, 100),
         src: (v.currentSrc || v.src || '').slice(0, 160),
         videoWidth: v.videoWidth || 0,
         videoHeight: v.videoHeight || 0,
         duration: v.duration || 0,
         readyState: v.readyState || 0,
+        loop: !!v.loop,
+        autoplay: !!v.autoplay,
+        controls: !!v.controls,
+        inDialog: Boolean(v.closest('[role="dialog"], [aria-modal="true"], .modal, .lightbox, [class*="modal" i], [class*="preview" i], [class*="lightbox" i]')),
+      })),
+      downloadLinks: deepQueryAll('a[download], a[href*=".mp4"], a[href*=".webm"]').filter(keep).slice(0, 15).map((a) => ({
+        href: (a.href || a.getAttribute('href') || '').slice(0, 160),
+        text: (a.textContent || '').trim().slice(0, 60),
+        download: a.getAttribute('download') || '',
       })),
     };
     const res = await sendMsg({ type: 'MUSE_SEND_DOM_SNAPSHOT', snapshot });
@@ -551,14 +653,20 @@
       state.busy = 'manual';
       render();
       try {
-        const cands = collectVideoCandidates();
-        if (!cands.length) {
-          throw new Error('Không thấy thẻ <video> nào trên trang muse.ai.');
+        const { valid, skipped } = collectVideoCandidates(task);
+        if (!valid.length) {
+          if (skipped.length > 0) {
+            const dims = skipped.map((s) => `${s.width}×${s.height}`).join(', ');
+            throw new Error(`Đã bỏ qua ${skipped.length} video mascot/UI (${dims}). Chưa thấy video kết quả 9:16 — hãy bấm MỞ TO video kết quả trong khung chat Muse AI rồi bấm lại "Gửi video mới nhất"!`);
+          }
+          throw new Error('Không thấy thẻ <video> kết quả nào trên trang muse.ai — hãy bấm mở video kết quả rồi thử lại.');
         }
-        const newest = cands[cands.length - 1];
+        const newest = pickBestVideoCandidate(valid);
+        const dim = newest.width > 0 ? `${newest.width}×${newest.height}` : 'video';
+        setStatus(`📤 Đang gửi video ${dim} về "${task.label}"…`);
         await uploadVideoToStudio(task.id, newest.src, task.label);
         state.submittedFingerprints.add(newest.fingerprint);
-        setStatus(`✅ Đã gửi video mới nhất về "${task.label}"!`);
+        setStatus(`✅ Đã gửi video ${dim} về "${task.label}"!`);
         await pollTasks({ skipAuto: true });
       } catch (e) {
         setStatus(`⚠️ ${e?.message || 'Lỗi gửi video'}`);

@@ -45,7 +45,7 @@ import { fill, fmtT, setupFor, ruleFor } from './video-thoi-trang-khong-voice.js
 import { CLEAN_BACKGROUND_PROMPT } from './anh-model-schema.js';
 import { findExistingCleanedBackground, saveCleanedBackground } from '../cleanedBackgrounds.js';
 import { getVideoMotion, ensureMotionRawBgAsset, snapshotVideoMotion } from '../videoMotions.js';
-import { compileMotionBeatsToPrompt, detectIntroHoldProduct } from '../videoMotionAnalyzer.js';
+import { compileMotionBeatsToPrompt, detectIntroHoldProduct, deriveMotionOptionProfile, splitMotionIntoParts } from '../videoMotionAnalyzer.js';
 
 // Mặc định: model + 3 × (look trước, look sau) + bối cảnh + khung hình bắt đầu = 9 ảnh. Chuyển động không quay lưng (không cần
 // ảnh mặt sau) được khai báo nhiều hơn qua `maxPerScene` (vd. Nam 2: model + 8 look trước + bối cảnh = 10 ảnh).
@@ -308,24 +308,57 @@ for (const [k, m] of Object.entries(MALE_MOTIONS)) validateMotion(k, m);
 // Chuyển động mặc định; lần chạy cũ lưu chuyển động đã bỏ (vd. 'nam1') thì dùng chuyển động này
 const DEFAULT_MOTION = 'nam2';
 
-function buildLibMotionDescriptorNam(snap) {
-  const p10 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'beats' });
-  const p15 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 15, source: 'beats' });
+function allowedPartSecsForRunNam(runOrOpts) {
+  const opts = runOrOpts?.options || runOrOpts || {};
+  if (opts.videoEngine === 'muse') return null;
+  if (/omni\s*1\.1/i.test(opts.flowModel || '')) return [4, 6, 8, 10];
+  return null;
+}
+
+export function buildLibMotionDescriptorNam(snap, runOrOpts = null) {
+  const opts = runOrOpts?.options || runOrOpts || {};
+  const wantAutoSplit = opts.autoSplitParts !== false;
+  const split = wantAutoSplit
+    ? splitMotionIntoParts(snap, { maxPartSec: 10, maxParts: MAX_SCENES, allowedSec: allowedPartSecsForRunNam(runOrOpts) })
+    : null;
+  const p10 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'beats', gender: 'male' });
+  const p15 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 15, source: 'beats', gender: 'male' });
+  const prompts = {
+    __lib_10s: { text: p10 },
+    __lib_15s: { text: p15 },
+  };
+  const layouts = {
+    '10s': [{ prompt: '__lib_10s', duration: '10s' }],
+    '15s': [{ prompt: '__lib_15s', duration: '15s' }],
+  };
+  if (split && split.partCount > 1) {
+    const autoLayout = split.parts.map((part, idx) => {
+      const key = `__lib_part${idx + 1}`;
+      prompts[key] = {
+        text: compileMotionBeatsToPrompt({
+          motion: snap,
+          targetSec: part.durationSec,
+          customBeats: part.beats,
+          gender: 'male',
+        }),
+      };
+      return { prompt: key, duration: part.duration, customBeats: part.beats };
+    });
+    layouts.auto = autoLayout;
+    // Ghi đè cả '10s' & '15s' để khi autoSplitParts bật thì luôn tách <=10s đúng số phân cảnh
+    layouts['10s'] = autoLayout;
+    layouts['15s'] = autoLayout;
+  }
   return {
     name: `${snap.title || 'Chuyển động Nam mẫu'} (Kho)`,
     isLibrary: true,
+    splitPlan: split,
     hasBackView: Boolean(snap.hasBackView),
     bag: snap.hasBag ? 'optional' : false,
     maxOutfits: 4,
     maxPerScene: 4,
-    prompts: {
-      __lib_10s: { text: p10 },
-      __lib_15s: { text: p15 },
-    },
-    layouts: {
-      '10s': [{ prompt: '__lib_10s', duration: '10s' }],
-      '15s': [{ prompt: '__lib_15s', duration: '15s' }],
-    },
+    prompts,
+    layouts,
   };
 }
 
@@ -338,7 +371,7 @@ function resolveLibSnapNam(runOrOpts) {
 
 const motionOf = (run) => {
   const snap = resolveLibSnapNam(run);
-  if (snap) return buildLibMotionDescriptorNam(snap);
+  if (snap) return buildLibMotionDescriptorNam(snap, run);
   return MALE_MOTIONS[run?.options?.motion] || MALE_MOTIONS[DEFAULT_MOTION];
 };
 // Kiểu túi của chuyển động: true | false | 'optional' (mỗi outfit quy về true / false bằng bagForLook)
@@ -804,11 +837,13 @@ const sceneStage = (k) => ({
       if (!start || !fs.existsSync(start)) throw new Error(`Chưa có khung hình cuối của phân cảnh ${k - 1}`);
     }
     const isLibRun = typeof ctx.run?.options?.motion === 'string' && ctx.run.options.motion.startsWith('lib:');
-    const useIntro = isLibRun && k === 1 && ctx.run.options.introBaseOutfit !== false;
-    const introPath = useIntro ? ctx.assetPath(ctx.stages?.look_intro?.assetId) : null;
     const motionSnap = isLibRun ? (ctx.run.inputs?.motionSnapshot || getVideoMotion(ctx.run.options.motion.slice(4))) : null;
+    const libProfile = (isLibRun && motionSnap) ? deriveMotionOptionProfile(motionSnap) : null;
+    const useIntro = isLibRun && k === 1 && (typeof ctx.run.options.introBaseOutfit === 'boolean' ? ctx.run.options.introBaseOutfit : Boolean(libProfile?.introBaseOutfit));
+    const introPath = useIntro ? ctx.assetPath(ctx.stages?.look_intro?.assetId) : null;
     const introInfo = (isLibRun && motionSnap) ? detectIntroHoldProduct(motionSnap) : { hasHoldIntro: false, cutBeatIndex: -1, rawCutSec: 0, baseMax: 0 };
-    const wantHeldProducts = Boolean(introPath && ctx.run.options.holdProductIntro !== false && introInfo.hasHoldIntro);
+    const wantHoldSetting = typeof ctx.run.options.holdProductIntro === 'boolean' ? ctx.run.options.holdProductIntro : Boolean(libProfile?.holdProductIntro);
+    const wantHeldProducts = Boolean(introPath && wantHoldSetting && introInfo.hasHoldIntro);
     const heldOrder = ['set', 'top', 'bottom', 'jacket'];
     const firstLookItems = looks[scene.outfits[0]]?.items || [];
     const productPaths = wantHeldProducts
@@ -838,30 +873,42 @@ const sceneStage = (k) => ({
         : (looks[firstIdx]?.caption
             ? formatCaptionLine({ text: looks[firstIdx].caption, font: ctx.run.options.captionFont || 'serif', color: ctx.run.options.captionColor || 'white' })
             : null);
-      const open = introPath && productTags.length > 0
-        ? `Silent ${scene.duration} vertical 9:16 menswear try-on video starting directly from @Image1 (the man in his casual base outfit standing in the room). From 0.0-${fmtT(cutSec)}s, he holds up the exact garment shown in ${productTags.join(' and ')} (matching its exact color, fabric, neckline, silhouette and length — never inventing a different item). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: he now wears the exact complete outfit shown in ${frontTag} in the exact same room, lighting and fixed camera axis (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''} Keep his exact face, hair, and real body proportions (never slim, flatten, shrink, bulk up or reshape his body) 100% consistent with @Image1 and ${frontTag} in every frame.`
-        : introPath
-          ? `Silent ${scene.duration} vertical 9:16 menswear try-on video starting directly from @Image1 (the man in his casual base outfit standing in the room). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: he now wears the exact complete outfit shown in ${frontTag} in the exact same room, lighting and fixed camera axis (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''} Keep his exact face, hair, and real body proportions (never slim, flatten, shrink, bulk up or reshape his body) 100% consistent with @Image1 and ${frontTag} in every frame.`
-          : `Silent ${scene.duration} vertical 9:16 menswear video starting directly from @Image1. Keep the exact same man, face, hair, real body proportions (never slim, flatten, shrink, bulk up or reshape his body), exact outfit, lighting, fixed camera axis and room background shown in @Image1 unchanged in every frame (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''}`;
-      const beats = (k === 1 && plan.scenes.length === 1 && motionSnap)
+      const startsFromBack = !introPath && Boolean(libProfile?.startsFromBack) && Boolean(backTag);
+      const splitPlan = motionOf(ctx.run).splitPlan || null;
+      const customBeats = (splitPlan && splitPlan.partCount > 1 && splitPlan.parts[k - 1]?.beats?.length)
+        ? splitPlan.parts[k - 1].beats
+        : null;
+      const isCont = k > 1;
+      const hasNext = k < plan.scenes.length;
+      const open = isCont
+        ? `Silent ${scene.duration} vertical 9:16 menswear video (Part ${k} of ${plan.scenes.length})${start ? ` continuing smoothly from ${tag(start)}` : ''}. He wears the exact outfit(s), lighting, and room shown in ${frontTag}.${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''} Keep his exact face, hair, real body proportions (never slim, flatten, shrink, bulk up or reshape his body), lighting, color grade, fixed camera axis and room background unchanged in every frame (he moves freely closer to or farther from the camera as directed in the beats).`
+        : introPath && productTags.length > 0
+          ? `Silent ${scene.duration} vertical 9:16 menswear try-on video${hasNext ? ` (Part 1 of ${plan.scenes.length})` : ''} starting directly from @Image1 (the man in his casual base outfit standing in the room). From 0.0-${fmtT(cutSec)}s, he holds up the exact garment shown in ${productTags.join(' and ')} (matching its exact color, fabric, neckline, silhouette and length — never inventing a different item). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: he now wears the exact complete outfit shown in ${frontTag} in the exact same room, lighting and fixed camera axis (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''} Keep his exact face, hair, and real body proportions (never slim, flatten, shrink, bulk up or reshape his body) 100% consistent with @Image1 and ${frontTag} in every frame.`
+          : introPath
+            ? `Silent ${scene.duration} vertical 9:16 menswear try-on video${hasNext ? ` (Part 1 of ${plan.scenes.length})` : ''} starting directly from @Image1 (the man in his casual base outfit standing in the room). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: he now wears the exact complete outfit shown in ${frontTag} in the exact same room, lighting and fixed camera axis (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''} Keep his exact face, hair, and real body proportions (never slim, flatten, shrink, bulk up or reshape his body) 100% consistent with @Image1 and ${frontTag} in every frame.`
+            : startsFromBack
+              ? `Silent ${scene.duration} vertical 9:16 menswear video${hasNext ? ` (Part 1 of ${plan.scenes.length})` : ''} starting directly from ${backTag} (the man already wearing the complete outfit in the room, facing away from the camera). When he turns to face the camera, match his exact face, hair, front outfit and pose style shown in ${frontTag} in the exact same room, lighting and fixed camera axis (he moves freely closer to or farther from the camera as directed in the beats). Keep his exact face, hair, and real body proportions (never slim, flatten, shrink, bulk up or reshape his body) 100% consistent with ${frontTag} and ${backTag} in every frame.`
+              : `Silent ${scene.duration} vertical 9:16 menswear video${hasNext ? ` (Part 1 of ${plan.scenes.length})` : ''} starting directly from @Image1. Keep the exact same man, face, hair, real body proportions (never slim, flatten, shrink, bulk up or reshape his body), exact outfit, lighting, fixed camera axis and room background shown in @Image1 unchanged in every frame (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''}`;
+      const beats = motionSnap && (customBeats || (k === 1 && plan.scenes.length === 1))
         ? compileMotionBeatsToPrompt({
             motion: motionSnap,
             targetSec: sec,
             inScene: true,
             gender: 'male',
             source: 'beats',
-            heldProductTag: productTags.length ? productTags.join(' and ') : null,
-            cutBeatIndex: introInfo.hasHoldIntro ? introInfo.cutBeatIndex : -1,
+            customBeats,
+            heldProductTag: !isCont && productTags.length ? productTags.join(' and ') : null,
+            cutBeatIndex: !isCont && introInfo.hasHoldIntro ? introInfo.cutBeatIndex : -1,
             vars: {
               MODEL: 'the man',
               OUTFIT: frontTag,
               BACK: backTag || frontTag,
-              BG: `the exact room in ${introPath ? '@Image1' : frontTag}`,
+              BG: `the exact room in ${isCont ? frontTag : (introPath ? '@Image1' : frontTag)}`,
               CODE: looks[firstIdx]?.caption || '',
             },
           })
         : scene.beats.map((b) => `${fmtT(b.a)}-${fmtT(b.b)}s: ${(ctx.stages.motion_prompt?.texts?.[b.index] || b.text).trim()}`).join('\n');
-      const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(scene.sec)}s.`;
+      const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(scene.sec)}s${hasNext ? `; it is the first frame of Part ${k + 1}` : ''}.`;
       template = [open, cap, beats, close].filter(Boolean).join('\n');
     } else {
       template = buildScenePrompt({
@@ -994,7 +1041,7 @@ export default {
     }
 
     const raw = Array.isArray(inputs?.looks) ? inputs.looks : [];
-    const motion = isLib ? buildLibMotionDescriptorNam(extra.motionSnapshot) : motionOf({ options });
+    const motion = isLib ? buildLibMotionDescriptorNam(extra.motionSnapshot, options) : motionOf({ options });
     const looks = raw.map((l) => {
       const look = cleanLook(l);
       const bag = bagForLook(motion.bag, look);
@@ -1061,6 +1108,7 @@ export default {
     },
     { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0], showFor: { videoEngine: ['flow'] } },
     { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: true },
+    { key: 'autoSplitParts', label: 'Tự tách nhiều đoạn ≤10s cho video dài >10s (vd 16s → 10s + 6s, 30s → 3×10s)', default: true },
     { key: 'introBaseOutfit', label: 'Mở đầu mặc đồ mặc định (biến hình từ Ảnh Neo sang trang phục mới)', default: true },
     { key: 'holdProductIntro', label: 'Gửi kèm ảnh sản phẩm rời cho đoạn mở đầu cầm đồ biến hình', default: true },
     { key: 'removeWatermark', label: 'Tự động xoá logo Gemini khi ghép', default: true },
@@ -1118,7 +1166,12 @@ export default {
       id: 'look_intro',
       label: 'Ảnh Neo KOL nam đứng trong bối cảnh (0 credit)',
       hideWhenSkipped: true,
-      when: (run) => typeof run?.options?.motion === 'string' && run.options.motion.startsWith('lib:'),
+      when: (run) => {
+        if (!(typeof run?.options?.motion === 'string' && run.options.motion.startsWith('lib:'))) return false;
+        if (typeof run.options?.introBaseOutfit === 'boolean') return run.options.introBaseOutfit;
+        const snap = run.inputs?.motionSnapshot || getVideoMotion(run.options.motion.slice(4));
+        return snap ? deriveMotionOptionProfile(snap).introBaseOutfit : false;
+      },
       async run(ctx) {
         const modelPath = ctx.assetPath(ctx.inputs.model);
         const bgPath = ctx.stages?.background?.path || ctx.assetPath(ctx.inputs.background);

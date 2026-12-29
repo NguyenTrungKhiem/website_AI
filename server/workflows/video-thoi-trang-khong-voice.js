@@ -27,7 +27,7 @@ import { FASHION_MODELS } from './video-thoi-trang.js';
 import { describeSetGarments } from '../geminiFashion.js';
 import { findExistingCleanedBackground, saveCleanedBackground } from '../cleanedBackgrounds.js';
 import { getVideoMotion, ensureMotionRawBgAsset, snapshotVideoMotion } from '../videoMotions.js';
-import { compileMotionBeatsToPrompt, detectIntroHoldProduct } from '../videoMotionAnalyzer.js';
+import { compileMotionBeatsToPrompt, detectIntroHoldProduct, deriveMotionOptionProfile, splitMotionIntoParts } from '../videoMotionAnalyzer.js';
 import { SLOT_ORDER, MODEL_OUTFIT_SLOTS, STYLE_PRESETS, CLEAN_BACKGROUND_PROMPT, validateOutfitItems } from './anh-model-schema.js';
 
 const MAX_OUTFITS = 4;
@@ -72,17 +72,18 @@ export function buildLibInSceneImages({ outfits = [], hasBackView = false, singl
     : [];
   const p1 = [...head, ...pairOf(outfits[0])];
   if (single) {
-    return { p1, p2: [] };
+    return { p1, p2: [], p3: [] };
   }
   const rest = outfits.length > 1 ? outfits.slice(1) : outfits;
-  const p2 = [...rest.flatMap(pairOf), ...(startFrame ? [startFrame] : [])];
-  return { p1, p2 };
+  const cont = [...rest.flatMap(pairOf), ...(startFrame ? [startFrame] : [])];
+  return { p1, p2: cont, p3: cont };
 }
 
 /**
- * Dựng prompt video ngắn gọn, tự nhiên cho ảnh Look đã đứng sẵn trong bối cảnh.
- * - Nếu có `introTag`: mở đầu từ Ảnh Neo mặc đồ mặc định (`@Image1`), nếu có `productTags` thì cầm đúng ảnh sản phẩm rời (`@Image2`) rồi match cut tức thì sang bộ đồ mới (`@Image3`, quay lưng `@Image4`).
- * - Nếu không có `introTag`: bắt đầu thẳng từ `@Image1` (đã mặc sẵn bộ đồ bán hàng).
+ * Dựng prompt video ngắn gọn, tự nhiên cho ảnh Look đã đứng sẵn trong bối cảnh (hỗ trợ 1, 2 hoặc 3 phân cảnh con ≤ 10s).
+ * - Nếu `partIndex === 0` và có `introTag`: mở đầu từ Ảnh Neo mặc đồ mặc định (`@Image1`), nếu có `productTags` thì cầm đúng ảnh sản phẩm rời (`@Image2`) rồi match cut tức thì sang bộ đồ mới (`@Image3`, quay lưng `@Image4`).
+ * - Nếu `partIndex === 0` và không có `introTag`: bắt đầu thẳng từ `@Image1` (hoặc `backTag` nếu `startsFromBack`).
+ * - Nếu `partIndex >= 1`: nối mượt từ `startTag` (khung hình cuối đã xoá chữ của phân cảnh trước).
  */
 export function buildLibInScenePrompt({
   motion,
@@ -92,15 +93,35 @@ export function buildLibInScenePrompt({
   captionFont = 'serif',
   captionColor = 'white',
   part = 'single',
+  partIndex = null,
+  partCount = null,
+  customBeats = null,
   startTag = null,
   introTag = null,
   productTags = [],
 } = {}) {
   const sec = parseFloat(duration) || 10;
+  const resolvedPartIndex = Number.isInteger(partIndex)
+    ? partIndex
+    : (part === 'part3' ? 2 : part === 'part2' ? 1 : 0);
+  const resolvedPartCount = Number.isInteger(partCount)
+    ? Math.max(1, partCount)
+    : (part === 'single' ? 1 : Math.max(2, resolvedPartIndex + 1));
+  const isCont = resolvedPartIndex > 0;
+  const hasNext = resolvedPartIndex + 1 < resolvedPartCount;
+
   const first = outfits[0];
   const outfitFrontTag = first?.p1?.front || (introTag ? (productTags.length ? `@Image${2 + productTags.length}` : '@Image2') : '@Image1');
   const backTag = first?.p1?.back && first.p1.back !== outfitFrontTag ? first.p1.back : null;
-  const isPart2 = part === 'part2';
+  const contFrontTag = outfits.slice(1).length
+    ? (outfits[1]?.p2?.front || first?.p2?.front || '@Image1')
+    : (first?.p2?.front || '@Image1');
+  const contBackTag = outfits.slice(1).length
+    ? (outfits[1]?.p2?.back || contFrontTag)
+    : (first?.p2?.back || contFrontTag);
+
+  const profile = deriveMotionOptionProfile(motion);
+  const startsFromBack = !isCont && !introTag && Boolean(profile.startsFromBack) && Boolean(backTag);
   const introInfo = detectIntroHoldProduct(motion);
   const k = introInfo.baseMax > 0 ? sec / introInfo.baseMax : 1;
   const cutSec = introInfo.cutBeatIndex > 0
@@ -108,44 +129,50 @@ export function buildLibInScenePrompt({
     : Math.min(2.0, Math.max(0.8, sec * 0.2));
 
   let open;
-  if (isPart2) {
+  if (isCont) {
     const wearDesc = outfits.slice(1).length
       ? outfits.slice(1).map((o) => o.p2?.front).filter(Boolean).join(' and ')
       : (first?.p2?.front || '@Image1');
-    open = `Silent ${duration} vertical 9:16 fashion video (Part 2 of 2)${startTag ? ` continuing smoothly from ${startTag}` : ''}. She wears the exact outfit(s), lighting, and room shown in ${wearDesc}. Keep her exact face, hair, real body proportions (never slim, flatten, shrink or reshape her body), lighting, fixed camera axis and room background unchanged in every frame (she moves freely closer to or farther from the camera as directed in the beats).`;
+    const backClause = contBackTag && contBackTag !== contFrontTag
+      ? ` When she turns around, match her exact back view and outfit shown in ${contBackTag}.`
+      : '';
+    open = `Silent ${duration} vertical 9:16 fashion video (Part ${resolvedPartIndex + 1} of ${resolvedPartCount})${startTag ? ` continuing smoothly from ${startTag}` : ''}. She wears the exact outfit(s), lighting, and room shown in ${wearDesc}.${backClause} Keep her exact face, hair, real body proportions (never slim, flatten, shrink or reshape her body), lighting, color grade, fixed camera axis and room background unchanged in every frame (she moves freely closer to or farther from the camera as directed in the beats).`;
   } else if (introTag && productTags.length > 0) {
     const heldDesc = productTags.length > 1 ? productTags.join(' and ') : productTags[0];
-    open = `Silent ${duration} vertical 9:16 fashion try-on video starting directly from ${introTag} (the woman in her casual base outfit standing in the room). From 0.0-${fmtT(cutSec)}s, she holds up the exact garment shown in ${heldDesc} (matching its exact color, fabric, neckline, silhouette and length — never inventing a different item). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: she now wears the exact complete outfit shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''} Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${introTag} and ${outfitFrontTag} in every frame.`;
+    open = `Silent ${duration} vertical 9:16 fashion try-on video${resolvedPartCount > 1 ? ` (Part 1 of ${resolvedPartCount})` : ''} starting directly from ${introTag} (the woman in her casual base outfit standing in the room). From 0.0-${fmtT(cutSec)}s, she holds up the exact garment shown in ${heldDesc} (matching its exact color, fabric, neckline, silhouette and length — never inventing a different item). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: she now wears the exact complete outfit shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''} Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${introTag} and ${outfitFrontTag} in every frame.`;
   } else if (introTag) {
-    open = `Silent ${duration} vertical 9:16 fashion try-on video starting directly from ${introTag} (the woman in her casual base outfit standing in the room). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: she now wears the exact complete outfit shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''} Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${introTag} and ${outfitFrontTag} in every frame.`;
+    open = `Silent ${duration} vertical 9:16 fashion try-on video${resolvedPartCount > 1 ? ` (Part 1 of ${resolvedPartCount})` : ''} starting directly from ${introTag} (the woman in her casual base outfit standing in the room). At ${fmtT(cutSec)}s, perform ONE clean instant match cut: she now wears the exact complete outfit shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''} Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${introTag} and ${outfitFrontTag} in every frame.`;
+  } else if (startsFromBack) {
+    open = `Silent ${duration} vertical 9:16 fashion video${resolvedPartCount > 1 ? ` (Part 1 of ${resolvedPartCount})` : ''} starting directly from ${backTag} (the woman already wearing the complete outfit in the room, facing away from the camera). When she turns to face the camera, match her exact face, hair, front outfit and pose style shown in ${outfitFrontTag} in the exact same room, lighting and fixed camera axis (she moves freely closer to or farther from the camera as directed in the beats). Keep her exact face, hair, and real body proportions (never slim, flatten, shrink or reshape her body) 100% consistent with ${outfitFrontTag} and ${backTag} in every frame.`;
   } else {
-    open = `Silent ${duration} vertical 9:16 fashion video starting directly from @Image1. Keep the exact same woman, face, hair, real body proportions (never slim, flatten, shrink or reshape her body), exact outfit, lighting, fixed camera axis and room background shown in @Image1 unchanged in every frame (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''}`;
+    open = `Silent ${duration} vertical 9:16 fashion video${resolvedPartCount > 1 ? ` (Part 1 of ${resolvedPartCount})` : ''} starting directly from @Image1. Keep the exact same woman, face, hair, real body proportions (never slim, flatten, shrink or reshape her body), exact outfit, lighting, fixed camera axis and room background shown in @Image1 unchanged in every frame (she moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When she turns around, match her exact back view and outfit shown in ${backTag}.` : ''}`;
   }
 
   const capLine = captionMode === 'none'
     ? NO_TEXT_RULE
     : (first?.caption ? formatCaptionLine({ text: first.caption, font: captionFont, color: captionColor }) : null);
 
-  const sourceKey = isPart2 ? 'part2' : (part === 'part1' ? 'part1' : 'beats');
-  const heldProductTag = (!isPart2 && productTags.length) ? productTags.join(' and ') : null;
+  const sourceKey = isCont ? 'part2' : (hasNext ? 'part1' : 'beats');
+  const heldProductTag = (!isCont && productTags.length) ? productTags.join(' and ') : null;
   const beats = compileMotionBeatsToPrompt({
     motion,
     targetSec: sec,
     inScene: true,
     gender: 'female',
     source: sourceKey,
+    customBeats: Array.isArray(customBeats) && customBeats.length ? customBeats : null,
     heldProductTag,
-    cutBeatIndex: (!isPart2 && introInfo.hasHoldIntro) ? introInfo.cutBeatIndex : -1,
+    cutBeatIndex: (!isCont && introInfo.hasHoldIntro) ? introInfo.cutBeatIndex : -1,
     vars: {
       MODEL: 'the woman',
-      OUTFIT: isPart2 ? (outfits[1]?.p2?.front || first?.p2?.front || '@Image1') : outfitFrontTag,
-      BACK: isPart2 ? (outfits[1]?.p2?.back || first?.p2?.back || '@Image1') : (backTag || outfitFrontTag),
-      BG: `the exact room in ${introTag || '@Image1'}`,
+      OUTFIT: isCont ? contFrontTag : outfitFrontTag,
+      BACK: isCont ? contBackTag : (backTag || outfitFrontTag),
+      BG: `the exact room in ${isCont ? contFrontTag : (introTag || '@Image1')}`,
       CODE: first?.caption || '',
     },
   });
 
-  const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands and fingers, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(sec)}s${part === 'part1' ? '; it is the first frame of Part 2' : ''}.`;
+  const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands and fingers, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(sec)}s${hasNext ? `; it is the first frame of Part ${resolvedPartIndex + 2}` : ''}.`;
   return [open, capLine, beats, close].filter(Boolean).join('\n');
 }
 
@@ -653,14 +680,55 @@ function resolveLibSnap(run) {
   return getVideoMotion(key.slice(4));
 }
 
+function allowedPartSecsForRun(run) {
+  if (run?.options?.videoEngine === 'muse') return null;
+  if (/omni\s*1\.1/i.test(run?.options?.flowModel || '')) return [4, 6, 8, 10];
+  return null;
+}
+
+function libSplitPlanForRun(run) {
+  const snap = resolveLibSnap(run);
+  if (!snap) return null;
+  const cnt = Array.isArray(run?.inputs?.modelOutfits) && run.inputs.modelOutfits.length
+    ? run.inputs.modelOutfits.length
+    : (run?.inputs?.outfits?.length || 1);
+  if (cnt > 1) {
+    return {
+      partCount: 2,
+      totalSec: 20,
+      parts: [
+        { index: 0, durationSec: 10, duration: '10s', beats: null },
+        { index: 1, durationSec: 10, duration: '10s', beats: null },
+      ],
+    };
+  }
+  const wantAutoSplit = run?.options?.autoSplitParts !== false;
+  if (wantAutoSplit) {
+    return splitMotionIntoParts(snap, {
+      maxPartSec: 10,
+      maxParts: 3,
+      allowedSec: allowedPartSecsForRun(run),
+    });
+  }
+  const own = ['15s', '10s'];
+  const dur = own.includes(run?.options?.duration) ? run.options.duration : (deriveMotionOptionProfile(snap).duration || '15s');
+  const sec = parseFloat(dur) || 15;
+  return {
+    partCount: 1,
+    totalSec: sec,
+    parts: [{ index: 0, durationSec: sec, duration: dur, beats: null }],
+  };
+}
+
+const libPartCount = (run) => {
+  const plan = libSplitPlanForRun(run);
+  if (plan) return plan.partCount;
+  return !!(MOTIONS[run.options.motion] || MOTIONS[DEFAULT_MOTION]).single ? 1 : 2;
+};
+
 const isSingle = (run) => {
   const snap = resolveLibSnap(run);
-  if (snap) {
-    const cnt = Array.isArray(run?.inputs?.modelOutfits) && run.inputs.modelOutfits.length
-      ? run.inputs.modelOutfits.length
-      : (run?.inputs?.outfits?.length || 1);
-    return cnt <= 1;
-  }
+  if (snap) return libPartCount(run) <= 1;
   return !!(MOTIONS[run.options.motion] || MOTIONS[DEFAULT_MOTION]).single;
 };
 // Thời lượng của chuyển động 1 phân cảnh: lựa chọn của người dùng nếu chuyển động đó có bản ấy, không thì bản đầu tiên nó có
@@ -893,11 +961,14 @@ export function buildPrompts({ motion, prompt, outfits, tags, captionMode = 'cod
   return { part1, part2, ranges };
 }
 
+export const PINNED_FEMALE_BG_ID = '6201c706911a';
+
 export default {
   id: 'video-thoi-trang-khong-voice',
   name: 'Video bán hàng thời trang không voice',
   icon: '🤫',
   noVideo: true,
+  pinnedBackgroundId: PINNED_FEMALE_BG_ID,
   // Nhóm tab trên giao diện: các quy trình cùng `group` gom thành 1 mục menu (tên = title), trong trang có nút tab theo `label`
   tab: { group: 'khong-voice', label: '👩 Nữ', title: 'Video bán hàng thời trang không voice' },
   videoMotionMode: { gender: 'female', slots: MODEL_OUTFIT_SLOTS.female, stylePresets: STYLE_PRESETS },
@@ -916,8 +987,9 @@ export default {
   resumeLabel: '▶ Đã ưng: tiếp tục tạo video',
   // Thẻ video của từng phân cảnh hiện ngay trong lần chạy (Thử lại -> thêm lần tạo 1, 2, 3… trên cùng thẻ, chọn bản tốt nhất)
   sceneJobs: [
-    { key: 'video:part1', label: 'Phân cảnh 1 (hoặc cả video nếu 1 phân cảnh)', note: 'Đổi bản → cắt lại khung hình cuối, tạo lại Phân cảnh 2 và ghép lại.' },
-    { key: 'video:part2', label: 'Phân cảnh 2', note: 'Thử lại / đổi bản → chỉ ghép lại với bản đang chọn.' },
+    { key: 'video:part1', label: 'Phân cảnh 1 (hoặc cả video nếu 1 phân cảnh)', note: 'Đổi bản → cắt lại khung hình cuối, tạo lại các phân cảnh phía sau và ghép lại.' },
+    { key: 'video:part2', label: 'Phân cảnh 2 (10–20s)', note: 'Đổi bản → nếu có Phân cảnh 3 thì tạo lại Phân cảnh 3 rồi ghép lại.' },
+    { key: 'video:part3', label: 'Phân cảnh 3 (20–30s)', note: 'Thử lại / đổi bản → chỉ ghép lại với bản đang chọn.' },
   ],
   description: '1 ảnh model + 1–4 trang phục (mặt trước + mặt sau, theo thứ tự) + 1 ảnh bối cảnh → 2 phân cảnh 10s không voice: mở đầu cầm móc, mặc từng bộ với mã sản phẩm riêng làm caption, quay lưng khoe mặt sau, động tác tay chân theo "chuyển động" chọn sẵn.',
   inputs: [
@@ -954,14 +1026,16 @@ export default {
       if (!modelOutfits.length) throw new Error('Chọn ít nhất 1 bộ trang phục');
       const primaryOutfits = modelOutfits.map(primaryAssetOfOutfit).filter(Boolean);
 
+      const hasPinnedBg = hasAsset(PINNED_FEMALE_BG_ID);
       const extraBg = (!inputs?.background && options?.useMotionBackground !== false)
         ? (() => {
             const { rawAsset, cleanedAsset } = ensureMotionRawBgAsset(m);
             return { background: cleanedAsset?.id || rawAsset.id, motionBgSourceId: m.id };
           })()
         : (() => {
-            if (!inputs?.background) throw new Error('Thiếu Ảnh bối cảnh');
-            return { motionBgSourceId: null };
+            if (inputs?.background) return { motionBgSourceId: null };
+            if (hasPinnedBg) return { background: PINNED_FEMALE_BG_ID, motionBgSourceId: null };
+            throw new Error('Thiếu Ảnh bối cảnh');
           })();
       return {
         modelOutfits,
@@ -1020,7 +1094,8 @@ export default {
       default: 'flow',
     },
     { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0], showFor: { videoEngine: ['flow'] } },
-    { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: true },
+    { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: false },
+    { key: 'autoSplitParts', label: 'Tự tách nhiều đoạn ≤10s cho video dài >10s (vd 16s → 10s + 6s, 30s → 3×10s)', default: true },
     { key: 'introBaseOutfit', label: 'Mở đầu mặc đồ mặc định (biến hình từ Ảnh Neo sang trang phục mới)', default: true },
     { key: 'holdProductIntro', label: 'Gửi kèm ảnh sản phẩm rời cho đoạn mở đầu cầm đồ biến hình', default: true },
     { key: 'reviewLook', label: 'Dừng duyệt ảnh Look (0 credit) trước khi tạo video (khuyên bật)', default: true },
@@ -1078,7 +1153,11 @@ export default {
       id: 'look_intro',
       label: 'Ảnh Neo KOL đứng trong bối cảnh (0 credit)',
       hideWhenSkipped: true,
-      when: (run) => isLibLookRun(run),
+      when: (run) => isLibLookRun(run) && (
+        typeof run.options?.introBaseOutfit === 'boolean'
+          ? run.options.introBaseOutfit
+          : deriveMotionOptionProfile(run.inputs?.motionSnapshot || resolveLibSnap(run)).introBaseOutfit
+      ),
       async run(ctx) {
         const modelPath = ctx.assetPath(ctx.inputs.model);
         const bgPath = ctx.stages?.background?.path || ctx.assetPath(ctx.inputs.background);
@@ -1199,7 +1278,11 @@ export default {
         const single = !!motion.single;
         // Đồ bộ 2 phân cảnh (Chuyển động 5): Part 1 = đoạn mặc, thời lượng theo setParts.durations[0]
         const setParts = motion.setParts || null;
-        const duration = single ? singleDuration(ctx.run) : setParts ? setParts.durations[0] : '10s';
+        const splitPlan = isLibLookRun(ctx.run) ? libSplitPlanForRun(ctx.run) : null;
+        const duration = splitPlan
+          ? splitPlan.parts[0].duration
+          : (single ? singleDuration(ctx.run) : setParts ? setParts.durations[0] : '10s');
+        const partCount = splitPlan ? splitPlan.partCount : (single ? 1 : 2);
         // Đồ bộ: Gemini mô tả chữ áo + quần / váy từ ảnh sản phẩm (giữ đúng mẫu khi vải đang kéo / mặc nửa). Làm 1 lần cho mỗi cặp ảnh
         // (lỗi / không có key cũng ghi lại, không gọi lại mỗi lượt); job video đã tạo thì prompt không đổi nữa.
         let descs = null;
@@ -1229,7 +1312,10 @@ export default {
               captionMode,
               captionFont: ctx.run.options.captionFont || 'serif',
               captionColor: ctx.run.options.captionColor || 'white',
-              part: single ? 'single' : 'part1',
+              part: partCount <= 1 ? 'single' : 'part1',
+              partIndex: 0,
+              partCount,
+              customBeats: splitPlan?.parts[0]?.beats || null,
               introTag: tags.p1.intro || null,
               productTags: tags.p1.products || [],
             })
@@ -1248,7 +1334,7 @@ export default {
           type: 'video',
           imagePaths: images.p1,
           template,
-          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · ${single ? `1 phân cảnh ${duration}` : 'Part 1'}${motion.set ? ' · đồ bộ' : ''}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
+          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · ${partCount <= 1 ? `1 phân cảnh ${duration}` : `Part 1/${partCount} (${duration})`}${motion.set ? ' · đồ bộ' : ''}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
           meta: { aspectRatio: '9:16', videoEngine, flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: duration, flowResolution: '720p', flowVideoAudio: 'mute', codes: named.map((o) => o.code).filter(Boolean), captionMode },
         });
         if (job.status === 'failed') throw ctx.jobError(job);
@@ -1306,16 +1392,22 @@ export default {
         const { outfits, tags, images, captionMode } = prepare(ctx, frame);
         // Đồ bộ 2 phân cảnh: Part 2 = đoạn khoe dáng (buildSetParts), thời lượng setParts.durations[1]
         const setParts = motion.setParts || null;
+        const splitPlan = isLibLookRun(ctx.run) ? libSplitPlanForRun(ctx.run) : null;
+        const part2Dur = splitPlan?.parts[1]?.duration || (setParts ? setParts.durations[1] : '10s');
+        const partCount = splitPlan ? splitPlan.partCount : 2;
         const built = isLibLookRun(ctx.run)
           ? {
               part2: buildLibInScenePrompt({
                 motion: ctx.run.inputs.motionSnapshot || motion,
                 outfits,
-                duration: '10s',
+                duration: part2Dur,
                 captionMode,
                 captionFont: ctx.run.options.captionFont || 'serif',
                 captionColor: ctx.run.options.captionColor || 'white',
                 part: 'part2',
+                partIndex: 1,
+                partCount,
+                customBeats: splitPlan?.parts[1]?.beats || null,
                 startTag: tags.p2.start,
               }),
               ranges: null,
@@ -1331,8 +1423,75 @@ export default {
           type: 'video',
           imagePaths: images.p2,
           template: built.part2,
-          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · Part 2${motion.set ? ' · đồ bộ' : ''}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
-          meta: { aspectRatio: '9:16', videoEngine, flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: setParts ? setParts.durations[1] : '10s', flowResolution: '720p', flowVideoAudio: 'mute', startFrame: frame },
+          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · Part 2/${partCount} (${part2Dur})${motion.set ? ' · đồ bộ' : ''}${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
+          meta: { aspectRatio: '9:16', videoEngine, flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: part2Dur, flowResolution: '720p', flowVideoAudio: 'mute', startFrame: frame },
+        });
+        if (job.status === 'failed') throw ctx.jobError(job);
+        if (job.status !== 'done') return 'waiting';
+        return 'done';
+      },
+    },
+    {
+      id: 'last_frame2',
+      label: 'Cắt khung hình cuối Part 2',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run) && libPartCount(run) >= 3,
+      async run(ctx) {
+        const j2 = ctx.job('video:part2');
+        if (!j2?.outputPath || !fs.existsSync(j2.outputPath)) throw new Error('Chưa có video Part 2 để cắt khung hình cuối');
+        if (!ctx.state.path || ctx.state.from !== j2.outputPath || !fs.existsSync(ctx.state.path)) {
+          const raw = path.join(DIRS.tmp, `novoice-last2-${j2.id}-${Date.now()}.png`);
+          await extractLastFrame(j2.outputPath, raw);
+          const clean = raw.replace(/\.png$/, '-clean.png');
+          try {
+            await removeCaptionBand(raw, clean);
+            ctx.state.path = clean;
+          } catch (e) {
+            console.error('Xoá dải chữ khung hình cuối Part 2 lỗi, dùng ảnh gốc:', e.message);
+            ctx.state.path = raw;
+          }
+          ctx.state.rawPath = raw;
+          ctx.state.cleanTried = true;
+          ctx.state.from = j2.outputPath;
+        }
+        return 'done';
+      },
+    },
+    {
+      id: 'part3',
+      label: 'Phân cảnh 3 (20–30s)',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run) && libPartCount(run) >= 3,
+      async run(ctx) {
+        const frame = ctx.stages.last_frame2?.path;
+        if (!frame || !fs.existsSync(frame)) throw new Error('Chưa có khung hình cuối của Part 2');
+        const motion = motionOf(ctx.run);
+        const { outfits, tags, images, captionMode } = prepare(ctx, frame);
+        const splitPlan = libSplitPlanForRun(ctx.run);
+        const part3Dur = splitPlan?.parts[2]?.duration || '10s';
+        const partCount = splitPlan?.partCount || 3;
+        const part3Prompt = buildLibInScenePrompt({
+          motion: ctx.run.inputs.motionSnapshot || motion,
+          outfits,
+          duration: part3Dur,
+          captionMode,
+          captionFont: ctx.run.options.captionFont || 'serif',
+          captionColor: ctx.run.options.captionColor || 'white',
+          part: 'part3',
+          partIndex: 2,
+          partCount,
+          customBeats: splitPlan?.parts[2]?.beats || null,
+          startTag: tags.p2.start,
+        });
+        ctx.state.part3Prompt = part3Prompt;
+        const named = outfits.slice(1).length ? outfits.slice(1) : outfits;
+        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
+        const job = ctx.ensureJob('video:part3', {
+          type: 'video',
+          imagePaths: images.p3 || images.p2,
+          template: part3Prompt,
+          videoLabel: `[${named.map(tagOf).join('+')}] Không voice · Part 3/${partCount} (${part3Dur})${videoEngine === 'muse' ? ' · Muse AI' : ''} – ${ctx.assetName(ctx.inputs.outfits[0])}`,
+          meta: { aspectRatio: '9:16', videoEngine, flowVideoModel: ctx.run.options.flowModel || FASHION_MODELS[0], flowDuration: part3Dur, flowResolution: '720p', flowVideoAudio: 'mute', startFrame: frame },
         });
         if (job.status === 'failed') throw ctx.jobError(job);
         if (job.status !== 'done') return 'waiting';
@@ -1343,35 +1502,50 @@ export default {
       id: 'merge',
       label: 'Ghép phân cảnh & xoá logo',
       async run(ctx) {
-        const single = isSingle(ctx.run);
-        const j1 = ctx.job('video:part1');
-        const j2 = single ? null : ctx.job('video:part2');
-        if (!j1?.outputPath || (!single && !j2?.outputPath)) throw new Error(single ? 'Thiếu video đầu ra' : 'Thiếu video Part 1 hoặc Part 2');
+        const partCount = isLibLookRun(ctx.run) ? libPartCount(ctx.run) : (isSingle(ctx.run) ? 1 : 2);
+        const jobs = [];
+        for (let i = 1; i <= partCount; i++) {
+          const j = ctx.job(`video:part${i}`);
+          if (!j?.outputPath) throw new Error(partCount === 1 ? 'Thiếu video đầu ra' : `Thiếu video Part ${i}`);
+          jobs.push(j);
+        }
         const codes = ctx.stages.part1?.codes || [];
-        // Đồ bộ 2 phân cảnh: CÂN MÀU phân cảnh 2 theo phân cảnh 1 (so nền 2 mép khung hình ở chỗ nối) trước khi ghép. Làm 1 lần cho mỗi
-        // cặp video (ghi lại from / ref); lỗi thì ghép bản gốc. Video đã chỉnh chỉ dùng khi ghép, video của job giữ nguyên.
+        // Chỉ cân màu cho Đồ bộ 2 phân cảnh (setParts). Với Kho Chuyển Động nhiều đoạn (lib:), các phân cảnh
+        // thường cắt đổi cỡ cảnh (toàn thân -> cận thân), so màu vùng mép khung hình sẽ kéo lệch tông xanh/vàng -> giữ màu gốc!
         let fileOverrides = null;
-        if (!single && motionOf(ctx.run).setParts) {
-          const cm = ctx.state.colorMatch;
-          if (!cm || cm.from !== j2.outputPath || cm.ref !== j1.outputPath || (cm.applied && !fs.existsSync(cm.path))) {
-            const out = path.join(DIRS.tmp, `colormatch-${j2.id}-${Date.now()}.mp4`);
-            try {
-              const r = await colorMatchVideo(j1.outputPath, j2.outputPath, out);
-              ctx.state.colorMatch = { from: j2.outputPath, ref: j1.outputPath, path: r.applied ? out : null, applied: r.applied, ky: r.ky, du: r.du, dv: r.dv, reason: r.reason || null };
-            } catch (e) {
-              console.error('Cân màu phân cảnh 2 lỗi, ghép bản gốc:', e.message);
-              ctx.state.colorMatch = { from: j2.outputPath, ref: j1.outputPath, path: null, applied: false, reason: String(e.message).slice(0, 200) };
+        if (jobs.length >= 2 && motionOf(ctx.run).setParts) {
+          const cmMap = (ctx.state.colorMatches ||= {});
+          const ov = {};
+          let prevRefPath = jobs[0].outputPath;
+          for (let i = 1; i < jobs.length; i++) {
+            const cur = jobs[i];
+            const cm = cmMap[cur.id];
+            if (!cm || cm.from !== cur.outputPath || cm.ref !== prevRefPath || (cm.applied && !fs.existsSync(cm.path))) {
+              const out = path.join(DIRS.tmp, `colormatch-${cur.id}-${Date.now()}.mp4`);
+              try {
+                const r = await colorMatchVideo(prevRefPath, cur.outputPath, out);
+                cmMap[cur.id] = { from: cur.outputPath, ref: prevRefPath, path: r.applied ? out : null, applied: r.applied, ky: r.ky, du: r.du, dv: r.dv, reason: r.reason || null };
+              } catch (e) {
+                console.error(`Cân màu phân cảnh ${i + 1} lỗi, ghép bản gốc:`, e.message);
+                cmMap[cur.id] = { from: cur.outputPath, ref: prevRefPath, path: null, applied: false, reason: String(e.message).slice(0, 200) };
+              }
+              save();
             }
-            save();
+            if (cmMap[cur.id]?.applied && cmMap[cur.id]?.path) {
+              ov[cur.id] = cmMap[cur.id].path;
+              prevRefPath = cmMap[cur.id].path;
+            } else {
+              prevRefPath = cur.outputPath;
+            }
           }
-          if (ctx.state.colorMatch.applied) fileOverrides = { [j2.id]: ctx.state.colorMatch.path };
+          if (Object.keys(ov).length) fileOverrides = ov;
         }
         const isMuse = ctx.run.options.videoEngine === 'muse';
         const shouldRemoveWatermark = isMuse
           ? (db.settings.watermarkMode === 'brand' && (ctx.run.options.removeWatermark ?? true))
           : (ctx.run.options.removeWatermark ?? true);
         return ctx.ensureMerge({
-          jobIds: single ? [j1.id] : [j1.id, j2.id],
+          jobIds: jobs.map((j) => j.id),
           name: `[${codes.join('+')}] Video thời trang không voice – ${ctx.assetName(ctx.inputs.outfits[0])}`,
           removeWatermark: shouldRemoveWatermark,
           ...(isMuse && !shouldRemoveWatermark ? { watermarkMode: 'off' } : {}),
@@ -1423,17 +1597,18 @@ export default {
     };
 
     const hasDownstreamVideo = () => Boolean(
-      jobsMap['video:part1'] || jobsMap['video:part2'] || run.stages.merge?.mergeId
+      jobsMap['video:part1'] || jobsMap['video:part2'] || jobsMap['video:part3'] || run.stages.merge?.mergeId
     );
     const invalidateDownstreamVideosOnly = () => {
       if (!hasDownstreamVideo()) return;
       if (jobsMap['video:part1']) { delete jobsMap['video:part1']; changed = true; }
       if (jobsMap['video:part2']) { delete jobsMap['video:part2']; changed = true; }
+      if (jobsMap['video:part3']) { delete jobsMap['video:part3']; changed = true; }
       if (run.stages.review_look && run.stages.review_look.status !== 'skipped') {
         run.stages.review_look = { status: 'pending' };
         changed = true;
       }
-      for (const id of ['part1', 'last_frame', 'part2']) {
+      for (const id of ['part1', 'last_frame', 'part2', 'last_frame2', 'part3']) {
         const st = run.stages[id];
         if (st && st.status !== 'skipped' && st.status !== 'pending') {
           st.status = 'pending';
@@ -1521,26 +1696,45 @@ export default {
       if (changed) return changed;
     }
 
+    const partCount = isLibLookRun(run) ? libPartCount(run) : (single ? 1 : 2);
     const j1 = jobOf('video:part1');
-    if (!single) {
+    const j2 = jobOf('video:part2');
+    if (partCount >= 2) {
       const lf = run.stages.last_frame;
       if (j1?.outputPath && lf?.from && lf.from !== j1.outputPath) {
-        for (const id of ['last_frame', 'part2']) {
+        for (const id of ['last_frame', 'part2', 'last_frame2', 'part3']) {
           const st = run.stages[id];
           if (st && st.status !== 'pending' && st.status !== 'skipped') { st.status = 'pending'; changed = true; }
         }
         const ms = run.stages.merge;
         if (ms && ms.status !== 'skipped' && (ms.status !== 'pending' || ms.mergeId)) { run.stages.merge = { status: 'pending' }; changed = true; }
         if (jobsMap['video:part2']) { delete jobsMap['video:part2']; changed = true; }
+        if (jobsMap['video:part3']) { delete jobsMap['video:part3']; changed = true; }
         return changed;
       }
-      upgradeOldFrame(lf, jobOf('video:part2'));
+      upgradeOldFrame(lf, j2);
+    }
+    if (partCount >= 3) {
+      const lf2 = run.stages.last_frame2;
+      if (j2?.outputPath && lf2?.from && lf2.from !== j2.outputPath) {
+        for (const id of ['last_frame2', 'part3']) {
+          const st = run.stages[id];
+          if (st && st.status !== 'pending' && st.status !== 'skipped') { st.status = 'pending'; changed = true; }
+        }
+        const ms = run.stages.merge;
+        if (ms && ms.status !== 'skipped' && (ms.status !== 'pending' || ms.mergeId)) { run.stages.merge = { status: 'pending' }; changed = true; }
+        if (jobsMap['video:part3']) { delete jobsMap['video:part3']; changed = true; }
+        return changed;
+      }
     }
     const ms = run.stages.merge;
     const merge = ms?.mergeId && db.merges.find((m) => m.id === ms.mergeId);
     if (merge?.inputPaths) {
-      const current = single ? [j1?.outputPath] : [j1?.outputPath, jobOf('video:part2')?.outputPath];
-      if (current.every(Boolean) && current.some((p, i) => p !== merge.inputPaths[i])) { run.stages.merge = { status: 'pending' }; changed = true; }
+      const current = Array.from({ length: partCount }, (_, idx) => jobOf(`video:part${idx + 1}`)?.outputPath);
+      if (current.every(Boolean) && (current.length !== merge.inputPaths.length || current.some((p, i) => p !== merge.inputPaths[i]))) {
+        run.stages.merge = { status: 'pending' };
+        changed = true;
+      }
     }
     return changed;
   },
@@ -1639,10 +1833,12 @@ function prepare(ctx, startFrame = null) {
   // Khi dùng Kho Chuyển Động với ảnh Look đã đứng sẵn trong bối cảnh:
   // CHỈ gửi [Ảnh Neo (nếu bật introBaseOutfit), (Ảnh sản phẩm rời nếu kịch bản mở đầu cầm đồ), Ảnh Look mặt trước, (+Ảnh Look mặt sau nếu có quay lưng)] — KHÔNG gửi sheet 3 góc kol-nu.png!
   if (isLibLookRun(ctx.run)) {
-    const useIntro = ctx.run.options.introBaseOutfit !== false;
-    const introPath = useIntro ? ctx.assetPath(ctx.stages?.look_intro?.assetId) : null;
     const motionSnap = ctx.run.inputs.motionSnapshot || motion;
-    const wantHeldProducts = Boolean(introPath && ctx.run.options.holdProductIntro !== false && detectIntroHoldProduct(motionSnap).hasHoldIntro);
+    const profile = deriveMotionOptionProfile(motionSnap);
+    const useIntro = typeof ctx.run.options.introBaseOutfit === 'boolean' ? ctx.run.options.introBaseOutfit : profile.introBaseOutfit;
+    const introPath = useIntro ? ctx.assetPath(ctx.stages?.look_intro?.assetId) : null;
+    const wantHoldSetting = typeof ctx.run.options.holdProductIntro === 'boolean' ? ctx.run.options.holdProductIntro : profile.holdProductIntro;
+    const wantHeldProducts = Boolean(introPath && wantHoldSetting && detectIntroHoldProduct(motionSnap).hasHoldIntro);
     const heldOrder = ['set', 'dress', 'top', 'bottom', 'jacket'];
     const firstItems = ctx.inputs.modelOutfits?.[0]?.items || {};
     const productPaths = wantHeldProducts

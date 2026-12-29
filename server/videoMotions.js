@@ -17,6 +17,9 @@ import {
   buildMotionAnalysisPrompt,
   parseMotionAnalysisJson,
   sanitizeFlowMotionText,
+  deriveMotionOptionProfile,
+  splitMotionIntoParts,
+  fmtSec,
 } from './videoMotionAnalyzer.js';
 
 function ensureStore() {
@@ -49,8 +52,15 @@ export function viewVideoMotion(m) {
   if (!m) return null;
   const cleaned = resolveCleanedBgAsset(m);
   const stamp = m.updatedAt || m.analyzedAt || m.createdAt || 0;
+  const recommendedOptions = deriveMotionOptionProfile(m);
   return {
     ...m,
+    introBaseOutfit: recommendedOptions.introBaseOutfit,
+    holdProductIntro: recommendedOptions.holdProductIntro,
+    startsFromBack: recommendedOptions.startsFromBack,
+    refinedBy: m.refinedBy || null,
+    refinedAt: m.refinedAt || null,
+    recommendedOptions,
     videoUrl: bustUrl(m.videoPath, m.createdAt || 0),
     posterUrl: bustUrl(m.posterPath, stamp),
     rawBgUrl: bustUrl(m.rawBgPath, stamp),
@@ -252,6 +262,9 @@ export async function applyMotionAnalysisResult(id, { rawText, modelLabel = 'Cha
   m.recommendedDurationSec = parsed.recommendedDurationSec;
   m.hasBackView = parsed.hasBackView;
   m.hasBag = parsed.hasBag;
+  m.introBaseOutfit = parsed.introBaseOutfit;
+  m.holdProductIntro = parsed.holdProductIntro;
+  m.startsFromBack = parsed.startsFromBack;
   m.cameraStyle = parsed.cameraStyle;
   m.backgroundDescriptionEn = parsed.backgroundDescriptionEn;
   m.beats = parsed.beats;
@@ -330,10 +343,26 @@ export function updateVideoMotion(id, patch = {}) {
   if (typeof patch.favorite === 'boolean') m.favorite = patch.favorite;
   if (typeof patch.hasBackView === 'boolean') m.hasBackView = patch.hasBackView;
   if (typeof patch.hasBag === 'boolean') m.hasBag = patch.hasBag;
+  if (typeof patch.introBaseOutfit === 'boolean') {
+    m.introBaseOutfit = patch.introBaseOutfit;
+    if (!patch.introBaseOutfit) m.holdProductIntro = false;
+  }
+  if (typeof patch.holdProductIntro === 'boolean') {
+    m.holdProductIntro = m.introBaseOutfit === false ? false : patch.holdProductIntro;
+  }
+  if (typeof patch.startsFromBack === 'boolean') m.startsFromBack = patch.startsFromBack;
   if (patch.recommendedDurationSec === 10 || patch.recommendedDurationSec === 15) {
     m.recommendedDurationSec = patch.recommendedDurationSec;
   }
   if (typeof patch.cameraStyle === 'string') m.cameraStyle = sanitizeFlowMotionText(patch.cameraStyle);
+  if (typeof patch.backgroundDescriptionEn === 'string') m.backgroundDescriptionEn = sanitizeFlowMotionText(patch.backgroundDescriptionEn);
+  if (typeof patch.settingType === 'string' && patch.settingType.trim()) m.settingType = patch.settingType.trim().toLowerCase().slice(0, 40);
+  if (patch.refinedBy === null || typeof patch.refinedBy === 'string') {
+    m.refinedBy = patch.refinedBy ? patch.refinedBy.trim().slice(0, 60) : null;
+  }
+  if (patch.refinedAt === null || Number.isFinite(Number(patch.refinedAt))) {
+    m.refinedAt = patch.refinedAt == null ? null : Number(patch.refinedAt);
+  }
   if (typeof patch.part1PromptEn === 'string') m.part1PromptEn = patch.part1PromptEn.trim();
   if (typeof patch.part2PromptEn === 'string') m.part2PromptEn = patch.part2PromptEn.trim();
   if (Array.isArray(patch.beats)) {
@@ -345,7 +374,16 @@ export function updateVideoMotion(id, patch = {}) {
         shot: String(b.shot || 'medium-full'),
         actionVi: String(b.actionVi || '').trim(),
         promptEn: sanitizeFlowMotionText(b.promptEn || b.actionVi || ''),
-      }));
+      }))
+      .sort((a, b) => a.startSec - b.startSec);
+    // Tự dựng lại part1PromptEn / part2PromptEn theo plan chia đoạn <=10s nếu không truyền tay
+    const split = splitMotionIntoParts(m, { maxPartSec: 10, maxParts: 3 });
+    if (typeof patch.part1PromptEn !== 'string' && split.parts[0]?.beats?.length) {
+      m.part1PromptEn = split.parts[0].beats.map((b) => `${fmtSec(b.startSec)}-${fmtSec(b.endSec)}s: ${b.promptEn}`).join('\n');
+    }
+    if (typeof patch.part2PromptEn !== 'string' && split.parts[1]?.beats?.length) {
+      m.part2PromptEn = split.parts[1].beats.map((b) => `${fmtSec(b.startSec)}-${fmtSec(b.endSec)}s: ${b.promptEn}`).join('\n');
+    }
   }
   m.updatedAt = Date.now();
   save();
@@ -414,6 +452,7 @@ export function ensureMotionRawBgAsset(motion) {
  * (bảo toàn lịch sử chạy kể cả khi sau này sửa/xoá mẫu trong kho).
  */
 export function snapshotVideoMotion(motion) {
+  const profile = deriveMotionOptionProfile(motion);
   return {
     id: motion.id,
     gender: motion.gender,
@@ -426,6 +465,11 @@ export function snapshotVideoMotion(motion) {
     recommendedDurationSec: motion.recommendedDurationSec || 10,
     hasBackView: Boolean(motion.hasBackView),
     hasBag: Boolean(motion.hasBag),
+    introBaseOutfit: profile.introBaseOutfit,
+    holdProductIntro: profile.holdProductIntro,
+    startsFromBack: profile.startsFromBack,
+    refinedBy: motion.refinedBy || null,
+    refinedAt: motion.refinedAt || null,
     cameraStyle: motion.cameraStyle || '',
     backgroundDescriptionEn: motion.backgroundDescriptionEn || '',
     beats: Array.isArray(motion.beats) ? motion.beats.map((b) => ({ ...b })) : [],

@@ -139,6 +139,42 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
     const id = mk.slice(4);
     return (state.videoMotions || []).find((m) => m.id === id && m.gender === wf.videoMotionMode.gender) || null;
   }, [wf.videoMotionMode, options?.motion, state.videoMotions]);
+  const lastAppliedMotionSigRef = useRef('');
+  const pinnedBgId = wf.pinnedBackgroundId || null;
+  const pinnedBgSyncedRef = useRef('');
+  useEffect(() => {
+    if (!pinnedBgId) return;
+    const exists = state.assets.some((a) => a.id === pinnedBgId && !a.staging);
+    if (!exists) return;
+    const syncKey = `${wf.id}:${pinnedBgId}`;
+    if (pinnedBgSyncedRef.current === syncKey) return;
+    pinnedBgSyncedRef.current = syncKey;
+    setInputs((prev) => ({ ...(prev || {}), background: pinnedBgId }));
+    setOptions((prev) => ({ ...(prev || {}), useMotionBackground: false }));
+  }, [wf.id, pinnedBgId, state.assets]);
+
+  const applyRecommendedMotionOptions = (motion) => {
+    const rec = motion?.recommendedOptions;
+    if (!rec) return;
+    setOptions((prev) => ({
+      ...prev,
+      duration: rec.duration || `${motion.recommendedDurationSec || 10}s`,
+      autoSplitParts: rec.autoSplitParts ?? true,
+      introBaseOutfit: Boolean(rec.introBaseOutfit),
+      holdProductIntro: Boolean(rec.introBaseOutfit && rec.holdProductIntro),
+      useMotionBackground: pinnedBgId ? false : (rec.useMotionBackground ?? (prev.useMotionBackground !== false)),
+    }));
+  };
+  useEffect(() => {
+    if (!selectedVideoMotion?.id || !selectedVideoMotion?.recommendedOptions) {
+      lastAppliedMotionSigRef.current = '';
+      return;
+    }
+    const sig = `${selectedVideoMotion.id}:${selectedVideoMotion.updatedAt || 0}`;
+    if (lastAppliedMotionSigRef.current === sig) return;
+    lastAppliedMotionSigRef.current = sig;
+    applyRecommendedMotionOptions(selectedVideoMotion);
+  }, [selectedVideoMotion?.id, selectedVideoMotion?.updatedAt]);
   const usingMotionAutoBg = Boolean(selectedVideoMotion && options.useMotionBackground !== false);
   const isLibFemaleStructured = Boolean(wf.videoMotionMode?.gender === 'female' && Array.isArray(wf.videoMotionMode?.slots) && selectedVideoMotion);
   const motionModelOutfits = useMemo(() => {
@@ -371,6 +407,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
           refresh={refresh}
           options={effectiveOptions}
           setOptions={setOptions}
+          pinnedBackgroundId={pinnedBgId}
         />
       )}
 
@@ -434,6 +471,13 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
                     </div>
                   </div>
                 )}
+                {wf.videoMotionMode && inp.key === 'background' && pinnedBgId && !usingMotionAutoBg && (
+                  <div className="bg-rotation-bar" style={{ background: 'rgba(16, 185, 129, 0.12)', borderColor: 'rgba(16, 185, 129, 0.4)' }}>
+                    <div className="small">
+                      📌 Đang ghim cố định bối cảnh riêng cho Tab Nữ (không dùng nền video gốc để tránh bản quyền).
+                    </div>
+                  </div>
+                )}
                 {wf.videoMotionMode && inp.key === 'background' && usingMotionAutoBg && (
                   <div className="bg-rotation-bar" style={{ background: 'rgba(99, 102, 241, 0.12)', borderColor: 'rgba(99, 102, 241, 0.35)' }}>
                     <div className="small">
@@ -448,6 +492,8 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
                   assets={state.assets}
                   multiple={!!inp.multiple}
                   hide={inp.hideBackViews ? (a) => a.isBackView || /Mặt sau Flow/.test(a.name || '') : null}
+                  workflowId={wf.id}
+                  pinnedIds={inp.key === 'background' && pinnedBgId ? [pinnedBgId] : null}
                   value={inputs[inp.key] || (inp.multiple ? [] : null)}
                   onChange={(v) => setInputs((s) => ({ ...s, [inp.key]: inp.multiple && max && Array.isArray(v) ? v.slice(0, max) : v }))}
                   refresh={refresh}
@@ -691,8 +737,18 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
           }
           // showFor: tuỳ chọn chỉ dùng cho một số lựa chọn của tuỳ chọn khác (vd. món dưới / màu quần gym chỉ cho Chuyển động 5 – đồ bộ)
           if (o.key === 'useMotionBackground' && !selectedVideoMotion) return null;
+          if (o.key === 'autoSplitParts' && !(selectedVideoMotion && (selectedVideoMotion.recommendedOptions?.partCount || 1) > 1)) return null;
           if (o.key === 'introBaseOutfit' && !selectedVideoMotion) return null;
+          if (o.key === 'holdProductIntro' && (!selectedVideoMotion || !options.introBaseOutfit)) return null;
           if (o.key === 'reviewLook' && !selectedVideoMotion) return null;
+          if (isDuration && isLibMotion && options.autoSplitParts !== false && (selectedVideoMotion?.recommendedOptions?.partCount || 1) > 1) {
+            const sp = selectedVideoMotion.recommendedOptions.splitPlan || [];
+            return (
+              <small key={o.key} className="muted" style={{ display: 'block' }}>
+                ✂ Video mẫu dài {Number(selectedVideoMotion.durationSec || 0).toFixed(1)}s → tự tách <b>{sp.length} đoạn ≤10s</b>: {sp.map((p, idx) => `Đoạn ${idx + 1} (${p.duration})`).join(' + ')} (tắt ô &quot;Tự tách nhiều đoạn&quot; bên dưới nếu muốn ép chạy 1 đoạn 15s).
+              </small>
+            );
+          }
           if (o.showFor && !Object.entries(o.showFor).every(([k, vals]) => vals.includes(effectiveOptions[k]))) return null;
           if (o.inline) return null; // tuỳ chọn đã có nút chọn ngay ở khối khác (vd. "Món dưới là" trong khối Đồ bộ)
           // Tuỳ chọn dạng ô nhập chữ ngắn (type: 'text')
@@ -727,6 +783,58 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
                   })}
                 </select>
               </label>
+              {o.key === 'motion' && selectedVideoMotion?.recommendedOptions && (() => {
+                const rec = selectedVideoMotion.recommendedOptions;
+                const splitPlan = rec.splitPlan || [];
+                const isDiff = Boolean(options.introBaseOutfit) !== Boolean(rec.introBaseOutfit)
+                  || Boolean(options.holdProductIntro) !== Boolean(rec.holdProductIntro)
+                  || (splitPlan.length > 1 && (options.autoSplitParts !== false) !== Boolean(rec.autoSplitParts))
+                  || (effectiveOptions.duration && rec.duration && effectiveOptions.duration !== rec.duration);
+                return (
+                  <div
+                    className="row"
+                    style={{
+                      gap: 6,
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      padding: '7px 10px',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      background: 'rgba(99, 102, 241, 0.12)',
+                      border: '1px solid rgba(99, 102, 241, 0.35)',
+                    }}
+                  >
+                    <span>✨ <b>Hồ sơ tự nhận diện:</b></span>
+                    <span className="motion-chip" style={rec.introBaseOutfit ? { background: 'rgba(168,85,247,0.2)' } : { background: 'rgba(34,197,94,0.18)' }}>
+                      {rec.introBaseOutfit ? '🪄 Mở đầu đồ mặc định → biến hình' : '👗 Mặc sẵn sản phẩm từ 0.0s'}
+                    </span>
+                    {rec.holdProductIntro && <span className="motion-chip">🛍 Cầm sản phẩm rời</span>}
+                    {rec.startsFromBack && <span className="motion-chip">🔄 Mở đầu quay lưng</span>}
+                    {rec.hasBackView && <span className="motion-chip">🔁 Có quay lưng</span>}
+                    {rec.hasBag && <span className="motion-chip">👜 Có túi</span>}
+                    {splitPlan.length > 1 ? (
+                      <span className="motion-chip" style={{ background: 'rgba(14,165,233,0.2)' }}>
+                        ✂ {splitPlan.length} đoạn: {splitPlan.map((p) => p.duration).join(' + ')}
+                      </span>
+                    ) : (
+                      <span className="motion-chip">⏱ {rec.duration}</span>
+                    )}
+                    {selectedVideoMotion.refinedBy === 'Antigravity' && (
+                      <span className="motion-chip" style={{ background: 'rgba(234,179,8,0.2)' }}>✨ Antigravity ✓</span>
+                    )}
+                    {isDiff && (
+                      <button
+                        type="button"
+                        className="small-btn"
+                        style={{ marginLeft: 'auto', padding: '2px 8px', fontSize: 11 }}
+                        onClick={() => applyRecommendedMotionOptions(selectedVideoMotion)}
+                      >
+                        ↺ Áp lại gợi ý
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               {o.key === 'videoEngine' && effectiveOptions.videoEngine === 'muse' && (
                 <MuseTrackingBanner go={go} />
               )}

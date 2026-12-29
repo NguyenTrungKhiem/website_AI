@@ -198,7 +198,19 @@ try {
   save();
   console.log('  ✓ Test 5 PASS');
 
-  console.log('\n🎉 TẤT CẢ 5 BÀI TEST MUSE AI VIDEO WORKFLOW ĐỀU PASS 100%!');
+  // Test 6: validateMuseVideoProbe blocks Muse mascot 480x480 and allows 720x1280
+  console.log('▶ Test 6: Chặn video mascot 480×480 của Muse AI...');
+  const { validateMuseVideoProbe } = await import('../server/museWeb.js');
+  const mascotCheck = validateMuseVideoProbe({ width: 480, height: 480, duration: 4.959, sizeBytes: 161763, aspectRatio: '9:16' });
+  assert.equal(mascotCheck.ok, false);
+  assert.ok(mascotCheck.reason.includes('480×480'));
+  const landscapeCheck = validateMuseVideoProbe({ width: 1280, height: 720, duration: 5, sizeBytes: 900_000, aspectRatio: '9:16' });
+  assert.equal(landscapeCheck.ok, false);
+  const portraitCheck = validateMuseVideoProbe({ width: 720, height: 1280, duration: 10, sizeBytes: 2_500_000, aspectRatio: '9:16' });
+  assert.equal(portraitCheck.ok, true);
+  console.log('  ✓ Test 6 PASS');
+
+  console.log('\n🎉 TẤT CẢ 6 BÀI TEST MUSE AI VIDEO WORKFLOW ĐỀU PASS 100%!');
 } catch (e) {
   console.log('❌ TEST FAILED:', e?.stack || e);
   exitCode = 1;

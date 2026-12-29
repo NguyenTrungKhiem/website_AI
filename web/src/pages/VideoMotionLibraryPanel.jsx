@@ -13,8 +13,20 @@ const PLATFORM_META = {
 function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete }) {
   const videoRef = useRef(null);
   const [playing, setPlaying] = useState(false);
+  const [cmCopied, setCmCopied] = useState(false);
   const pm = PLATFORM_META[motion.platform] || PLATFORM_META.upload;
   const ready = motion.analysisStatus === 'done';
+  const splitPlan = motion.recommendedOptions?.splitPlan || [];
+  const splitBadge = splitPlan.length > 1
+    ? `✂ ${splitPlan.length} đoạn (${splitPlan.map((p) => p.duration).join(' + ')})`
+    : null;
+  const copyCm = (e) => {
+    e.stopPropagation();
+    navigator.clipboard?.writeText(`/cm ${motion.id}`).then(() => {
+      setCmCopied(true);
+      setTimeout(() => setCmCopied(false), 1800);
+    }).catch(() => {});
+  };
 
   const startPlay = () => {
     const v = videoRef.current;
@@ -111,6 +123,18 @@ function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete 
             {motion.vibe && <span className="motion-chip">{motion.vibe}</span>}
             {motion.settingType && <span className="motion-chip">{motion.settingType}</span>}
             <span className="motion-chip">{motion.recommendedDurationSec || 10}s</span>
+            {splitBadge && (
+              <span className="motion-chip" style={{ background: 'rgba(14,165,233,0.18)', borderColor: 'rgba(14,165,233,0.45)' }}>{splitBadge}</span>
+            )}
+            {motion.refinedBy === 'Antigravity' && (
+              <span className="motion-chip" style={{ background: 'rgba(234,179,8,0.18)', borderColor: 'rgba(234,179,8,0.45)' }}>✨ Antigravity ✓</span>
+            )}
+            {motion.recommendedOptions?.introBaseOutfit ? (
+              <span className="motion-chip" style={{ background: 'rgba(168,85,247,0.2)', borderColor: 'rgba(168,85,247,0.45)' }}>🪄 Biến hình</span>
+            ) : (
+              <span className="motion-chip" style={{ background: 'rgba(34,197,94,0.16)', borderColor: 'rgba(34,197,94,0.4)' }}>👗 Mặc sẵn 0s</span>
+            )}
+            {motion.recommendedOptions?.startsFromBack && <span className="motion-chip">🔄 Mở quay lưng</span>}
             {motion.hasBackView && <span className="motion-chip">Có quay lưng</span>}
             {motion.hasBag && <span className="motion-chip">Có túi</span>}
           </div>
@@ -128,6 +152,9 @@ function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete 
           </button>
           <button type="button" className="small-btn" onClick={onOpen} title="Xem full video, timeline & bối cảnh">
             👁 Xem / Sửa
+          </button>
+          <button type="button" className="small-btn" onClick={copyCm} title="Copy lệnh gọi Antigravity tối ưu prompt (/cm)">
+            {cmCopied ? '✓ /cm' : '✨ /cm'}
           </button>
           <button
             type="button"
@@ -151,6 +178,9 @@ function MotionDetailModal({ motion, onClose, refresh }) {
   const [summaryVi, setSummaryVi] = useState(motion.summaryVi || '');
   const [hasBackView, setHasBackView] = useState(Boolean(motion.hasBackView));
   const [hasBag, setHasBag] = useState(Boolean(motion.hasBag));
+  const [introBaseOutfit, setIntroBaseOutfit] = useState(Boolean(motion.recommendedOptions?.introBaseOutfit ?? motion.introBaseOutfit));
+  const [holdProductIntro, setHoldProductIntro] = useState(Boolean(motion.recommendedOptions?.holdProductIntro ?? motion.holdProductIntro));
+  const [startsFromBack, setStartsFromBack] = useState(Boolean(motion.recommendedOptions?.startsFromBack ?? motion.startsFromBack));
   const [recDur, setRecDur] = useState(motion.recommendedDurationSec || 10);
   const [bgSec, setBgSec] = useState(String(motion.rawBgSec ?? motion.bestBackgroundSec ?? 1.0));
   const [manualJson, setManualJson] = useState('');
@@ -164,6 +194,9 @@ function MotionDetailModal({ motion, onClose, refresh }) {
       summaryVi,
       hasBackView,
       hasBag,
+      introBaseOutfit,
+      holdProductIntro: introBaseOutfit ? holdProductIntro : false,
+      startsFromBack,
       recommendedDurationSec: Number(recDur) >= 12 ? 15 : 10,
     });
     await refresh();
@@ -198,6 +231,14 @@ function MotionDetailModal({ motion, onClose, refresh }) {
     if (!motion.analysisPrompt) return;
     navigator.clipboard?.writeText(motion.analysisPrompt).then(() => setMsg('✓ Đã copy prompt phân tích.')).catch(() => setError('Không copy được prompt.'));
   };
+
+  const copyCmCmd = () => {
+    navigator.clipboard?.writeText(`/cm ${motion.id}`).then(() => {
+      setMsg(`✓ Đã copy lệnh "/cm ${motion.id}" — dán vào chat Antigravity để kiểm định & tối ưu sát 100% video gốc!`);
+    }).catch(() => setError('Không copy được lệnh /cm.'));
+  };
+
+  const splitPlan = motion.recommendedOptions?.splitPlan || [];
 
   return (
     <div className="modal-bg" onClick={onClose}>
@@ -292,6 +333,31 @@ function MotionDetailModal({ motion, onClose, refresh }) {
                 <input type="checkbox" checked={hasBag} onChange={(e) => setHasBag(e.target.checked)} />
                 Có cầm túi xách
               </label>
+              <label className="check small">
+                <input
+                  type="checkbox"
+                  checked={introBaseOutfit}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setIntroBaseOutfit(next);
+                    if (!next) setHoldProductIntro(false);
+                  }}
+                />
+                Mở đầu mặc đồ mặc định (biến hình)
+              </label>
+              <label className="check small" style={{ opacity: introBaseOutfit ? 1 : 0.45 }}>
+                <input
+                  type="checkbox"
+                  checked={introBaseOutfit && holdProductIntro}
+                  disabled={!introBaseOutfit}
+                  onChange={(e) => setHoldProductIntro(e.target.checked)}
+                />
+                Cầm sản phẩm rời ở đầu
+              </label>
+              <label className="check small">
+                <input type="checkbox" checked={startsFromBack} onChange={(e) => setStartsFromBack(e.target.checked)} />
+                Mở đầu từ góc quay lưng
+              </label>
               <label className="small row" style={{ gap: 6, alignItems: 'center' }}>
                 Thời lượng gợi ý:
                 <select value={String(recDur)} onChange={(e) => setRecDur(Number(e.target.value))}>
@@ -302,6 +368,7 @@ function MotionDetailModal({ motion, onClose, refresh }) {
             </div>
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="primary small-btn" disabled={busy} onClick={saveMeta}>💾 Lưu chỉnh sửa</button>
+              <button type="button" className="small-btn primary-outline" onClick={copyCmCmd}>✨ Copy lệnh Antigravity tối ưu (/cm {motion.id.slice(0, 6)})</button>
               <button type="button" className="small-btn" disabled={busy} onClick={reanalyze}>🔄 Gửi lại Extension phân tích</button>
               <button type="button" className="small-btn" onClick={copyPrompt}>📋 Copy prompt</button>
               <button type="button" className="small-btn" onClick={() => setShowManual((v) => !v)}>
@@ -328,7 +395,26 @@ function MotionDetailModal({ motion, onClose, refresh }) {
             {error && <div className="small err">{error}</div>}
 
             <div className="stack" style={{ gap: 6 }}>
-              <div className="small"><b>⏱ Timeline chi tiết từng giây ({(motion.beats || []).length} nhịp):</b></div>
+              <div className="small row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <b>⏱ Timeline chi tiết từng giây ({(motion.beats || []).length} nhịp):</b>
+                {motion.refinedBy === 'Antigravity' && (
+                  <span className="motion-chip" style={{ background: 'rgba(234,179,8,0.18)', borderColor: 'rgba(234,179,8,0.45)' }}>✨ Đã tối ưu bởi Antigravity</span>
+                )}
+              </div>
+              {splitPlan.length > 1 && (
+                <div
+                  className="small"
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(14,165,233,0.14)',
+                    border: '1px solid rgba(14,165,233,0.38)',
+                  }}
+                >
+                  ✂ <b>Tự tách {splitPlan.length} đoạn (≤10s/đoạn):</b>{' '}
+                  {splitPlan.map((p, i) => `Đoạn ${i + 1} (${p.duration} · ${Number(p.origStartSec).toFixed(1)}–${Number(p.origEndSec).toFixed(1)}s · ${p.beatCount} nhịp)`).join(' → ')}
+                </div>
+              )}
               {Array.isArray(motion.beats) && motion.beats.length > 0 ? (
                 <div className="motion-beats-list">
                   {motion.beats.map((b, i) => (
@@ -353,7 +439,7 @@ function MotionDetailModal({ motion, onClose, refresh }) {
   );
 }
 
-export default function VideoMotionLibraryPanel({ gender = 'female', state, refresh, options, setOptions }) {
+export default function VideoMotionLibraryPanel({ gender = 'female', state, refresh, options, setOptions, pinnedBackgroundId = null }) {
   const { busy, error, run, setError } = useAction();
   const [urlText, setUrlText] = useState('');
   const [search, setSearch] = useState('');
@@ -413,12 +499,15 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
   });
 
   const handleSelect = (m) => {
-    const rec = `${m.recommendedDurationSec || 10}s`;
+    const rec = m.recommendedOptions || {};
     setOptions((prev) => ({
       ...prev,
       motion: `lib:${m.id}`,
-      useMotionBackground: prev.useMotionBackground !== false,
-      duration: rec,
+      useMotionBackground: pinnedBackgroundId ? false : (rec.useMotionBackground ?? (prev.useMotionBackground !== false)),
+      autoSplitParts: rec.autoSplitParts ?? true,
+      introBaseOutfit: Boolean(rec.introBaseOutfit),
+      holdProductIntro: Boolean(rec.introBaseOutfit && rec.holdProductIntro),
+      duration: rec.duration || `${m.recommendedDurationSec || 10}s`,
     }));
   };
 

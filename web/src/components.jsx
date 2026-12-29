@@ -317,9 +317,25 @@ export function FileDrop({ accept, multiple, onFiles, children }) {
 // state (tuỳ chọn) = state toàn app, để popup xem ảnh to biết job/cài đặt/prompt mặc định.
 // multiple = chọn nhiều ảnh: value là mảng id (theo thứ tự chọn), bấm ảnh để thêm/bỏ, có số thứ tự trên ảnh.
 // storageKey = khoá lưu kết quả bóc tách link (mặc định theo kind); ô nào cần kết quả riêng (vd. từng ô món của tab Nam) thì truyền khoá riêng.
-export function AssetPicker({ kind, label, assets, value, onChange, refresh, state, multiple = false, hide = null, storageKey = null }) {
+export function AssetPicker({ kind, label, assets, value, onChange, refresh, state, multiple = false, hide = null, storageKey = null, workflowId = null, pinnedIds = null }) {
   // Ảnh nháp (bóc tách / kết quả làm sạch chưa bấm Dùng) không hiện trong thư viện; hide(a) = ẩn thêm theo quy trình
-  const list = assets.filter((a) => a.kind === kind && !a.staging && !(hide && hide(a)));
+  // onlyForWorkflows: ảnh chỉ hiện ở đúng quy trình/tab đã gắn (vd. bối cảnh ghim riêng Tab Nữ)
+  const pinnedSet = new Set(Array.isArray(pinnedIds) ? pinnedIds.filter(Boolean) : []);
+  const rawList = assets.filter((a) => {
+    if (a.kind !== kind || a.staging) return false;
+    if (hide && hide(a)) return false;
+    if (Array.isArray(a.onlyForWorkflows) && a.onlyForWorkflows.length && (!workflowId || !a.onlyForWorkflows.includes(workflowId))) {
+      return false;
+    }
+    return true;
+  });
+  const sortedList = pinnedSet.size
+    ? rawList.slice().sort((a, b) => (pinnedSet.has(b.id) ? 1 : 0) - (pinnedSet.has(a.id) ? 1 : 0))
+    : rawList;
+  const pinnedItems = pinnedSet.size ? sortedList.filter((a) => pinnedSet.has(a.id)) : [];
+  const [showOtherBgs, setShowOtherBgs] = useState(false);
+  const list = pinnedItems.length && !showOtherBgs ? pinnedItems : sortedList;
+  const otherCount = pinnedItems.length ? Math.max(0, sortedList.length - pinnedItems.length) : 0;
   const { busy, error, run } = useAction();
   const [viewing, setViewing] = useState(null); // id ảnh đang phóng to
   
@@ -472,6 +488,15 @@ export function AssetPicker({ kind, label, assets, value, onChange, refresh, sta
           >
             <img src={a.url} alt={a.name} />
             {multiple && isSelected(a.id) && <span className="order-badge">{selectedIds.indexOf(a.id) + 1}</span>}
+            {pinnedSet.has(a.id) && (
+              <span
+                className="clean-bg-mark"
+                style={{ top: 4, left: 4, right: 'auto', bottom: 'auto', background: 'rgba(16, 185, 129, 0.92)' }}
+                title="Bối cảnh đã ghim cố định cho tab này"
+              >
+                📌 Ghim
+              </span>
+            )}
             {a.fromJobId && <span className="flow-mark" title="Ảnh do Flow tạo lại">✨</span>}
             {a.kind === 'background' && (a.isCleanedBackground || /^cleaned_bg__|^b[oố]i\s*c[aả]nh\s*s[aạ]ch/i.test(a.name || '')) && (
               <span className="clean-bg-mark" title={`Bối cảnh đã làm sạch (${a.name}) — dùng lại không cần làm sạch nữa`}>✓ Sạch</span>
@@ -488,6 +513,16 @@ export function AssetPicker({ kind, label, assets, value, onChange, refresh, sta
             </ConfirmButton>
           </div>
         ))}
+        {otherCount > 0 && (
+          <button
+            type="button"
+            className="small-btn"
+            style={{ alignSelf: 'center', marginLeft: 4 }}
+            onClick={() => setShowOtherBgs((v) => !v)}
+          >
+            {showOtherBgs ? 'Thu gọn chỉ hiện ảnh ghim' : `Hiện thêm bối cảnh khác (${otherCount})`}
+          </button>
+        )}
       </div>
       {error && <div className="err">{error}</div>}
       {viewingAsset && (

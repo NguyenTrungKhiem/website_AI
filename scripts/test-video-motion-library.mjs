@@ -10,12 +10,12 @@ process.env.DATA_DIR = tmpDir;
 
 try {
   const { detectVideoPlatform, extractVideoUrlsFromText, stripFbByteRange, extractFbDashVideoUrls } = await import('../server/videoMotionScraper.js');
-  const { buildMotionAnalysisPrompt, parseMotionAnalysisJson, compileMotionBeatsToPrompt, neutralizeGarmentTerms, detectIntroHoldProduct } = await import('../server/videoMotionAnalyzer.js');
+  const { buildMotionAnalysisPrompt, parseMotionAnalysisJson, compileMotionBeatsToPrompt, neutralizeGarmentTerms, detectIntroHoldProduct, deriveMotionOptionProfile, splitMotionIntoParts, snapPartDurationSec } = await import('../server/videoMotionAnalyzer.js');
   const { libCaptionModeOf, formatCaptionLine, NO_TEXT_RULE } = await import('../server/caption.js');
   const { importVideoMotionFromFile, applyMotionAnalysisResult, listVideoMotions, deleteVideoMotion } = await import('../server/videoMotions.js');
   const { default: femaleWf, buildFemaleLookPrompt, buildLibInSceneImages, buildLibInScenePrompt } = await import('../server/workflows/video-thoi-trang-khong-voice.js');
   const { db } = await import('../server/db.js');
-  const { default: maleWf } = await import('../server/workflows/video-thoi-trang-khong-voice-nam.js');
+  const { default: maleWf, buildLibMotionDescriptorNam } = await import('../server/workflows/video-thoi-trang-khong-voice-nam.js');
   const { extractFlowMediaKey, pickBestFlowTile, pickDetailMediaFromSnapshot } = await import('../server/flow.js');
 
   // 1. Platform detection & URL extraction
@@ -140,15 +140,25 @@ try {
     { id: 'top1', kind: 'product', name: 'Áo trắng', path: dummyTop },
   );
 
-  // Neutralizer tests
-  assert.ok(/TRUNG TÍNH TRANG PHỤC|OUTFIT-AGNOSTIC/i.test(prompt));
+  // Neutralizer tests: neutralize garment nouns BUT preserve concrete human/prop actions
+  assert.ok(/TRUNG TÍNH LOẠI TRANG PHỤC|CHI TIẾT/i.test(prompt));
   assert.ok(/0\.0s/.test(prompt));
   const neut1 = neutralizeGarmentTerms('{MODEL} holds the hangers of dresses and swings the dresses, then lifts the skirt hem and adjusts the dress straps.');
   assert.ok(!/\b(hanger|hangers|dress|dresses|skirt|hem|straps)\b/i.test(neut1), `Unexpected garment noun left in: ${neut1}`);
+  assert.ok(/\blifts\b/i.test(neut1), `Action verb 'lifts' must be preserved: ${neut1}`);
+  assert.ok(/\badjusts\b/i.test(neut1), `Action verb 'adjusts' must be preserved: ${neut1}`);
   assert.ok(neut1.includes('{MODEL}'));
   const neut2 = neutralizeGarmentTerms('{MODEL} wears jeans and a blazer in {BG}, unbuttons the jacket.');
   assert.ok(!/\b(jeans|blazer|jacket)\b/i.test(neut2), `Unexpected garment noun left in: ${neut2}`);
+  assert.ok(/\bunbuttons\b/i.test(neut2), `Action verb 'unbuttons' must be preserved: ${neut2}`);
   assert.ok(neut2.includes('{BG}'));
+  const neut3 = neutralizeGarmentTerms('{MODEL} zips up the back closure of the áo dài, puts on earrings, fastens a pearl bracelet, dabs compact powder puff on cheek, and applies mascara.');
+  assert.ok(!/áo dài/i.test(neut3));
+  assert.ok(/zips up the back closure/i.test(neut3));
+  assert.ok(/earrings/i.test(neut3));
+  assert.ok(/pearl bracelet/i.test(neut3));
+  assert.ok(/powder puff/i.test(neut3));
+  assert.ok(/mascara/i.test(neut3));
 
   // Female Look prompt builder tests
   const lpSkirt = buildFemaleLookPrompt({ items: { dress: 'skirt1' }, hasBag: false });
@@ -468,6 +478,65 @@ try {
   });
   assert.ok(styledCodePrompt.includes('champagne gold delicate cursive script text "VAY_01"'));
 
+  // Per-motion auto option profiles: mirror-start already-wearing back-view vs hold-and-reveal
+  const mirrorMotion = {
+    id: 'm-mirror-back',
+    durationSec: 16.3,
+    recommendedDurationSec: 15,
+    hasBackView: true,
+    hasBag: true,
+    beats: [
+      {
+        startSec: 0,
+        endSec: 1.2,
+        shot: 'back-view',
+        actionVi: 'Đứng quay lưng về máy, hai tay đặt sau eo.',
+        promptEn: '{MODEL} is already wearing {OUTFIT} in {BG}, standing with her back to the camera to showcase the {BACK} back silhouette.',
+      },
+      {
+        startSec: 1.2,
+        endSec: 2.4,
+        shot: 'waist-up',
+        actionVi: 'Xoay người về phía máy.',
+        promptEn: '{MODEL} pivots to face the camera and walks 2-3 smooth steps forward.',
+      },
+    ],
+  };
+  const mirrorProfile = deriveMotionOptionProfile(mirrorMotion);
+  assert.equal(mirrorProfile.introBaseOutfit, false);
+  assert.equal(mirrorProfile.holdProductIntro, false);
+  assert.equal(mirrorProfile.startsFromBack, true);
+  assert.equal(mirrorProfile.duration, '15s');
+
+  const holdProfile = deriveMotionOptionProfile(realisticMotion);
+  assert.equal(holdProfile.introBaseOutfit, true);
+  assert.equal(holdProfile.holdProductIntro, true);
+  assert.equal(holdProfile.startsFromBack, false);
+  assert.equal(holdProfile.duration, '15s');
+
+  // When introBaseOutfit is false & startsFromBack is true, open directly from back view (@Image2)
+  const mirrorPrompt = buildLibInScenePrompt({
+    motion: mirrorMotion,
+    outfits: [{ caption: '', p1: { front: '@Image1', back: '@Image2' } }],
+    duration: '15s',
+    captionMode: 'none',
+    part: 'single',
+    introTag: null,
+  });
+  assert.ok(mirrorPrompt.includes('starting directly from @Image2'), `mirror prompt must open from @Image2, got:\n${mirrorPrompt}`);
+  assert.ok(mirrorPrompt.includes('match her exact face, hair, front outfit and pose style shown in @Image1'));
+
+  // look_intro stage must skip when introBaseOutfit is false, and run when true
+  const lookIntroStage = femaleWf.stages.find((s) => s.id === 'look_intro');
+  assert.equal(lookIntroStage.when({
+    options: { motion: 'lib:m-mirror-back', introBaseOutfit: false },
+    inputs: { modelOutfits: [{ items: { dress: 'd1' } }], motionSnapshot: mirrorMotion },
+  }), false);
+  assert.equal(lookIntroStage.when({
+    options: { motion: 'lib:m-hold-19', introBaseOutfit: true },
+    inputs: { modelOutfits: [{ items: { dress: 'd1' } }], motionSnapshot: realisticMotion },
+  }), true);
+
   // Flow media key normalization & visual top-left duplicate-excluding picker
   const k1 = extractFlowMediaKey('https://lh3.googleusercontent.com/aida/AEOJRHd9XywGNMhhV12345=s512-rw');
   const k2 = extractFlowMediaKey('https://lh3.googleusercontent.com/aida/AEOJRHd9XywGNMhhV12345=s0');
@@ -613,6 +682,136 @@ try {
   assert.equal(maleLibRun.stages._jobs['look_back:back:0'], mbJob.id);
   assert.equal(maleLibRun.stages.look_back.status, 'done');
   assert.equal(maleLibRun.stages.look.assets[0].from, mNewFront);
+
+  // 9. Multi-part <=10s auto-split tests (9s / 16.3s / 27.4s) + Omni 1.1 snapping
+  assert.equal(snapPartDurationSec(6.3), 6);
+  assert.equal(snapPartDurationSec(7.4), 7);
+  assert.equal(snapPartDurationSec(7.4, { allowedSec: [4, 6, 8, 10] }), 8);
+  assert.equal(snapPartDurationSec(3.1), 4);
+
+  const m9 = {
+    durationSec: 9.0,
+    beats: [
+      { startSec: 0, endSec: 4.5, shot: 'full-body', actionVi: 'Bước tới', promptEn: 'Walks forward' },
+      { startSec: 4.5, endSec: 9.0, shot: 'waist-up', actionVi: 'Cười', promptEn: 'Smiles at camera' },
+    ],
+  };
+  const sp9 = splitMotionIntoParts(m9);
+  assert.equal(sp9.partCount, 1);
+  assert.equal(sp9.parts[0].duration, '9s');
+
+  const m16 = {
+    durationSec: 16.3,
+    startsFromBack: true,
+    hasBackView: true,
+    hasBag: true,
+    introBaseOutfit: false,
+    beats: [
+      { startSec: 0.0, endSec: 1.5, shot: 'back-view', actionVi: 'Kéo khóa lưng', promptEn: 'Back turned, zips up the back closure of {OUTFIT}' },
+      { startSec: 1.5, endSec: 3.6, shot: 'waist-up', actionVi: 'Búi tóc', promptEn: 'Gathers hair into a high bun' },
+      { startSec: 3.6, endSec: 4.8, shot: 'close-up', actionVi: 'Dặm phấn', promptEn: 'Dabs compact powder puff on cheek' },
+      { startSec: 4.8, endSec: 5.9, shot: 'close-up', actionVi: 'Chuốt mascara', promptEn: 'Applies mascara wand to eyelashes' },
+      { startSec: 5.9, endSec: 7.0, shot: 'close-up', actionVi: 'Đeo bông tai', promptEn: 'Fastens earrings on earlobes' },
+      { startSec: 7.0, endSec: 8.1, shot: 'full-body', actionVi: 'Tựa tủ kính', promptEn: 'Rests hand on glass cabinet door' },
+      { startSec: 8.1, endSec: 9.2, shot: 'full-body', actionVi: 'Đeo vòng tay', promptEn: 'Fastens pearl bracelet on left wrist' },
+      { startSec: 9.2, endSec: 10.2, shot: 'full-body', actionVi: 'Cầm ví clutch', promptEn: 'Holds white clutch with both hands' },
+      { startSec: 10.2, endSec: 11.3, shot: 'close-up', actionVi: 'Cận thân ví', promptEn: 'Close-up of torso and white clutch' },
+      { startSec: 11.3, endSec: 12.4, shot: 'full-body', actionVi: 'Bước chính diện', promptEn: 'Steps forward with clutch' },
+      { startSec: 12.4, endSec: 13.6, shot: 'full-body', actionVi: 'Nhấc nhẹ vạt', promptEn: 'Lightly lifts the lower side fabric of {OUTFIT}' },
+      { startSec: 13.6, endSec: 14.7, shot: 'full-body', actionVi: 'Thả vạt đổi tay', promptEn: 'Releases fabric, switches clutch to left hand' },
+      { startSec: 14.7, endSec: 15.8, shot: 'full-body', actionVi: 'Xoay nghiêng 90°', promptEn: 'Turns 90-degree side profile looking back' },
+      { startSec: 15.8, endSec: 16.3, shot: 'full-body', actionVi: 'Kết dáng', promptEn: 'Returns front pose holding clutch' },
+    ],
+  };
+  const sp16 = splitMotionIntoParts(m16);
+  assert.equal(sp16.partCount, 2);
+  assert.equal(sp16.parts[0].duration, '10s');
+  assert.equal(sp16.parts[1].duration, '6s');
+  assert.equal(sp16.parts[0].beats.length + sp16.parts[1].beats.length, 14, 'No beats may be lost when splitting');
+  assert.equal(sp16.parts[0].origEndSec, 10.2, 'Should cut cleanly at beat boundary 10.2s');
+  assert.equal(sp16.parts[1].origStartSec, 10.2);
+
+  const prof16 = deriveMotionOptionProfile(m16);
+  assert.equal(prof16.autoSplitParts, true);
+  assert.equal(prof16.partCount, 2);
+  assert.equal(prof16.splitPlan[0].duration, '10s');
+  assert.equal(prof16.splitPlan[1].duration, '6s');
+
+  const m27 = {
+    durationSec: 27.4,
+    beats: Array.from({ length: 12 }, (_, i) => ({
+      startSec: Math.round(i * 2.28 * 10) / 10,
+      endSec: Math.round(Math.min(27.4, (i + 1) * 2.28) * 10) / 10,
+      shot: i % 3 === 0 ? 'back-view' : 'full-body',
+      actionVi: `Beat ${i + 1}`,
+      promptEn: `Performs fashion action ${i + 1}`,
+    })),
+  };
+  const sp27Omni12 = splitMotionIntoParts(m27);
+  assert.equal(sp27Omni12.partCount, 3);
+  assert.deepEqual(sp27Omni12.parts.map((p) => p.duration), ['10s', '10s', '7s']);
+  const sp27Omni11 = splitMotionIntoParts(m27, { allowedSec: [4, 6, 8, 10] });
+  assert.equal(sp27Omni11.partCount, 3);
+  assert.deepEqual(sp27Omni11.parts.map((p) => p.duration), ['10s', '10s', '8s']);
+
+  // Female 3-part buildLibInScenePrompt & buildLibInSceneImages
+  const imgs3 = buildLibInSceneImages({
+    outfits: [{ front: 'f1.png', back: 'b1.png' }],
+    hasBackView: true,
+    single: false,
+    startFrame: 'last2.png',
+  });
+  assert.deepEqual(imgs3.p1, ['f1.png', 'b1.png']);
+  assert.deepEqual(imgs3.p2, ['f1.png', 'b1.png', 'last2.png']);
+  assert.deepEqual(imgs3.p3, ['f1.png', 'b1.png', 'last2.png']);
+
+  const pr1 = buildLibInScenePrompt({
+    motion: m16,
+    outfits: [{ p1: { front: '@Image1', back: '@Image2' }, p2: { front: '@Image1', back: '@Image2' } }],
+    duration: '10s',
+    partIndex: 0,
+    partCount: 3,
+    customBeats: sp27Omni12.parts[0].beats,
+  });
+  assert.ok(pr1.includes('(Part 1 of 3)'));
+  assert.ok(pr1.includes('starting directly from @Image2'));
+  assert.ok(pr1.includes('first frame of Part 2'));
+
+  const pr2 = buildLibInScenePrompt({
+    motion: m16,
+    outfits: [{ p1: { front: '@Image1', back: '@Image2' }, p2: { front: '@Image1', back: '@Image2' } }],
+    duration: '10s',
+    partIndex: 1,
+    partCount: 3,
+    startTag: '@Image3',
+    customBeats: sp27Omni12.parts[1].beats,
+  });
+  assert.ok(pr2.includes('(Part 2 of 3)'));
+  assert.ok(pr2.includes('continuing smoothly from @Image3'));
+  assert.ok(!pr2.includes('starting directly from @Image2'));
+  assert.ok(pr2.includes('first frame of Part 3'));
+
+  const pr3 = buildLibInScenePrompt({
+    motion: m16,
+    outfits: [{ p1: { front: '@Image1', back: '@Image2' }, p2: { front: '@Image1', back: '@Image2' } }],
+    duration: '7s',
+    partIndex: 2,
+    partCount: 3,
+    startTag: '@Image3',
+    customBeats: sp27Omni12.parts[2].beats,
+  });
+  assert.ok(pr3.includes('(Part 3 of 3)'));
+  assert.ok(pr3.includes('continuing smoothly from @Image3'));
+  assert.ok(!pr3.includes('first frame of Part 4'));
+
+  // Male descriptor auto-splits >10.5s motions into 2 / 3 scenes
+  const maleDesc16 = buildLibMotionDescriptorNam(m16, { autoSplitParts: true, flowModel: 'Omni 1.2 Flash' });
+  assert.equal(maleDesc16.layouts['10s'].length, 2);
+  assert.equal(maleDesc16.layouts['10s'][0].duration, '10s');
+  assert.equal(maleDesc16.layouts['10s'][1].duration, '6s');
+  const maleDesc27 = buildLibMotionDescriptorNam(m27, { autoSplitParts: true, flowModel: 'Omni 1.1 Flash' });
+  assert.equal(maleDesc27.layouts['10s'].length, 3);
+  assert.deepEqual(maleDesc27.layouts['10s'].map((s) => s.duration), ['10s', '10s', '8s']);
 
   console.log('ALL_VIDEO_MOTION_TESTS_PASSED');
 } finally {

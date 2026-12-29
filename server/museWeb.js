@@ -217,16 +217,56 @@ export async function inspectMuseDom() {
   return { ...info, needsLogin: auth.blocked, authReason: auth.reason };
 }
 
+const UI_MASCOT_URL_RE = /mascot|avatar|plush|buddy|character|loading|spinner|thinking|idle|onboarding|intro|hero|banner|promo|placeholder|\/assets\/|\/static\/|_next\/static|\/public\/|\/icons?\/|\/ui\//i;
+
+/** Kiểm tra video tải về từ Muse AI có phải video mascot/UI hình vuông thay vì video kết quả 9:16 hay không. */
+export function validateMuseVideoProbe({ width = 0, height = 0, duration = 0, sizeBytes = 0, aspectRatio = '9:16' } = {}) {
+  const w = Number(width || 0);
+  const h = Number(height || 0);
+  const bytes = Number(sizeBytes || 0);
+  if (aspectRatio === '9:16' && w > 0 && h > 0) {
+    if (Math.abs(w / h - 1) < 0.08 && (w <= 512 || (bytes > 0 && bytes < 250_000))) {
+      return {
+        ok: false,
+        reason: `Video gửi về là hình vuông ${w}×${h} (${Math.round(bytes / 1024)} KB — video mascot/loading của Muse AI), không phải video dọc 9:16! Hãy reload extension (v1.3.2), bấm MỞ TO video kết quả trên tab Muse AI rồi bấm "Gửi video mới nhất" lại.`,
+      };
+    }
+    if (h < w * 1.15) {
+      return {
+        ok: false,
+        reason: `Video gửi về có tỉ lệ ${w}×${h} không phải dọc 9:16 — hãy kiểm tra đúng video kết quả trên Muse AI rồi gửi lại.`,
+      };
+    }
+  }
+  return { ok: true, duration: Number(duration || 0) };
+}
+
 async function listPageVideos(page) {
   return page.evaluate(() => {
+    const mascotRe = /mascot|avatar|plush|buddy|character|loading|spinner|thinking|idle|onboarding|intro|hero|banner|promo|placeholder|\/assets\/|\/static\/|_next\/static|\/public\/|\/icons?\/|\/ui\//i;
     const out = [];
     for (const v of document.querySelectorAll('video')) {
       const src = v.currentSrc || v.getAttribute('src') || v.querySelector('source')?.getAttribute('src') || '';
-      if (src) out.push({ src, readyState: v.readyState, duration: Number(v.duration || 0), type: 'video' });
+      if (!src || mascotRe.test(src)) continue;
+      const w = Number(v.videoWidth || 0);
+      const h = Number(v.videoHeight || 0);
+      if (w > 0 && h > 0 && Math.abs(w / h - 1) < 0.08 && (w <= 512 || (v.loop && !v.controls))) continue;
+      out.push({
+        src,
+        readyState: v.readyState,
+        duration: Number(v.duration || 0),
+        width: w,
+        height: h,
+        loop: !!v.loop,
+        controls: !!v.controls,
+        type: 'video',
+      });
     }
     for (const a of document.querySelectorAll('a[download], a[href*=".mp4"], a[href*=".webm"]')) {
       const href = a.href || a.getAttribute('href') || '';
-      if (href && /^https?:|^blob:/i.test(href)) out.push({ src: href, readyState: 4, duration: 0, type: 'link' });
+      if (href && /^https?:|^blob:/i.test(href) && !mascotRe.test(href)) {
+        out.push({ src: href, readyState: 4, duration: 0, width: 0, height: 0, loop: false, controls: true, type: 'link' });
+      }
     }
     return out;
   }).catch(() => []);

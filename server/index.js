@@ -85,7 +85,7 @@ import {
   deleteVideoMotion,
 } from './videoMotions.js';
 import { chatgptWebStatus, showChatgptWindow, closeChatgptBrowser, DEFAULT_CHATGPT_WEB_URL } from './chatgptWeb.js';
-import { museWebStatus, showMuseWindow, closeMuseBrowser, inspectMuseDom, DEFAULT_MUSE_WEB_URL } from './museWeb.js';
+import { museWebStatus, showMuseWindow, closeMuseBrowser, inspectMuseDom, validateMuseVideoProbe, DEFAULT_MUSE_WEB_URL } from './museWeb.js';
 import { analyzeSunoAudioWithWeb, buildSunoVideoPrompt, checkLyricsCoverage, SUNO_AUDIO_ANALYSIS_PROMPT } from './sunoAnalyzer.js';
 import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgUploadPath } from './cleanedBackgrounds.js';
 import { fbBrowserStatus, showFbBrowser, closeFbBrowser } from './facebookPostScraper.js';
@@ -1519,6 +1519,22 @@ app.post('/api/muse-helper/jobs/:id/result', extCors, upload.single('file'), wra
       shouldCleanup = true;
     } else {
       throw new Error('Thiếu file video (gửi multipart field "file" hoặc JSON "dataUrl").');
+    }
+
+    const sizeBytes = fs.existsSync(tmpPath) ? fs.statSync(tmpPath).size : 0;
+    let info = null;
+    try { info = await probe(tmpPath); } catch {}
+    if (info) {
+      const check = validateMuseVideoProbe({
+        width: info.width,
+        height: info.height,
+        duration: info.duration,
+        sizeBytes,
+        aspectRatio: job.meta?.aspectRatio || '9:16',
+      });
+      if (!check.ok) {
+        return res.status(400).json({ error: check.reason });
+      }
     }
 
     const updated = await applyManualFileToJob(job, tmpPath, { note, source: 'muse-helper' });

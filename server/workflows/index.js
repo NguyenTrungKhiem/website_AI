@@ -73,6 +73,8 @@ export const listWorkflows = () =>
       fbConceptMode: w.fbConceptMode || null,
       // Kho Chuyển Động Video Mẫu từ TikTok / Facebook (tách riêng Nữ / Nam): { gender }
       videoMotionMode: w.videoMotionMode || null,
+      // Bối cảnh ghim cố định riêng cho quy trình này (vd. Tab Nữ không voice)
+      pinnedBackgroundId: w.pinnedBackgroundId || null,
       // Chế độ nạp trực tiếp ảnh ngoài (ChatGPT / máy tính) để gắn mã & xuất Excel không qua Google Flow: { gender }
       externalImagesMode: w.externalImagesMode || null,
       runLabel: w.runLabel || null, // chữ trên nút chạy (mặc định "▶ Chạy <tên quy trình>")
