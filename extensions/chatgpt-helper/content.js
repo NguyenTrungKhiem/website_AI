@@ -411,29 +411,64 @@
     throw new Error('Nút Gửi của ChatGPT chưa sẵn sàng (có thể ảnh chưa upload xong).');
   }
 
-  function listAssistantMsgs() {
-    return [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+  function isExcludedNode(el) {
+    return !el || !!el.closest?.('form, nav, aside, header, #vs-cgpt-helper-host');
+  }
+
+  function isUserNode(el) {
+    return !el || !!el.closest?.('[data-message-author-role="user"], [data-turn="user"], [data-testid*="user-message" i], .user-message-bubble-color');
+  }
+
+  function isUserTurn(turn) {
+    if (!turn) return false;
+    if (turn.matches?.('[data-message-author-role="user"], [data-turn="user"], [data-testid*="user-message" i]')) return true;
+    return !!turn.querySelector?.('[data-message-author-role="user"], [data-turn="user"], [data-testid*="user-message" i]');
   }
 
   function listConversationTurns() {
-    const byTestId = [...document.querySelectorAll('main article[data-testid^="conversation-turn-"]')];
-    if (byTestId.length) return byTestId;
-    return [...document.querySelectorAll('main article')];
+    const sels = [
+      'main article[data-testid^="conversation-turn-"]',
+      'main [data-testid^="conversation-turn-"]',
+      'main section[data-turn], main div[data-turn]',
+      'main article',
+    ];
+    for (const sel of sels) {
+      const found = [...document.querySelectorAll(sel)].filter((el) => !isExcludedNode(el));
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  function listAssistantMsgs() {
+    const legacy = [...document.querySelectorAll('[data-message-author-role="assistant"]')].filter((el) => !isExcludedNode(el) && !isUserNode(el));
+    if (legacy.length) return legacy;
+
+    const modern = [...document.querySelectorAll('[data-turn="assistant"], [data-testid*="assistant-message" i], [data-testid*="agent-turn" i], .agent-turn')]
+      .filter((el) => !isExcludedNode(el) && !isUserNode(el));
+    if (modern.length) return modern;
+
+    return listConversationTurns().filter((t) => {
+      if (isUserTurn(t)) return false;
+      const hasContent = !!t.querySelector('pre, code, .cm-content, .markdown, [role="code"]');
+      const txt = (t.textContent || '').trim();
+      return hasContent || txt.length > 0;
+    });
   }
 
   function listUserTurns(turns = null) {
     const list = turns || listConversationTurns();
     if (list.length) {
-      return list.filter((t) => !!t.querySelector('[data-message-author-role="user"]'));
+      return list.filter(isUserTurn);
     }
-    return [...document.querySelectorAll('main [data-message-author-role="user"], [data-message-author-role="user"]')];
+    return [...document.querySelectorAll('main [data-message-author-role="user"], main [data-turn="user"], [data-message-author-role="user"], [data-turn="user"]')]
+      .filter((el) => !isExcludedNode(el));
   }
 
   function getTurnsAfterLastUser() {
     const turns = listConversationTurns();
     if (!turns.length) return null;
     for (let i = turns.length - 1; i >= 0; i--) {
-      if (turns[i].querySelector('[data-message-author-role="user"]')) {
+      if (isUserTurn(turns[i])) {
         return turns.slice(i + 1);
       }
     }
@@ -533,11 +568,187 @@
     return scored[0].img;
   }
 
+  function extractValidJsonString(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return null;
+    const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence?.[1]) s = fence[1].trim();
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === 'object') return s;
+    } catch {}
+    const objStart = s.indexOf('{');
+    const objEnd = s.lastIndexOf('}');
+    if (objStart >= 0 && objEnd > objStart) {
+      const sub = s.slice(objStart, objEnd + 1);
+      try {
+        const parsed = JSON.parse(sub);
+        if (parsed && typeof parsed === 'object') return sub;
+      } catch {}
+    }
+    const arrStart = s.indexOf('[');
+    const arrEnd = s.lastIndexOf(']');
+    if (arrStart >= 0 && arrEnd > arrStart) {
+      const sub = s.slice(arrStart, arrEnd + 1);
+      try {
+        const parsed = JSON.parse(sub);
+        if (parsed && typeof parsed === 'object') return sub;
+      } catch {}
+    }
+    return null;
+  }
+
+  function readCodeElementText(el) {
+    if (!el) return '';
+    const cmLines = el.querySelectorAll?.('.cm-line');
+    if (cmLines && cmLines.length) {
+      return [...cmLines].map((l) => l.textContent || '').join('\n').trim();
+    }
+    if (el.matches?.('.cm-content')) {
+      const lines = el.querySelectorAll('.cm-line');
+      if (lines.length) return [...lines].map((l) => l.textContent || '').join('\n').trim();
+    }
+    return String(el.textContent || el.innerText || '').trim();
+  }
+
+  function extractBestJsonFromScopes(scopes) {
+    if (!Array.isArray(scopes) || !scopes.length) return { json: null, partial: '', text: '' };
+    let bestPartial = '';
+    let fallbackText = '';
+
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const scope = scopes[i];
+      if (!scope || isExcludedNode(scope) || isUserNode(scope)) continue;
+
+      const codeEls = [...scope.querySelectorAll('pre code, pre, .cm-content, [role="code"], code')]
+        .filter((el) => !isExcludedNode(el) && !isUserNode(el));
+
+      // Pass 1: ưu tiên khối code chứa JSON hợp lệ hoàn chỉnh mới nhất
+      for (let j = codeEls.length - 1; j >= 0; j--) {
+        const txt = readCodeElementText(codeEls[j]);
+        const valid = extractValidJsonString(txt);
+        if (valid) return { json: valid, partial: txt, text: txt };
+      }
+
+      // Pass 2: lưu lại khối code dài/giống JSON nhất (phòng CodeMirror virtualize mất dòng đầu)
+      for (let j = codeEls.length - 1; j >= 0; j--) {
+        const txt = readCodeElementText(codeEls[j]);
+        if (!txt) continue;
+        const looksLikeJson = (txt.includes('{') && txt.includes('}')) || (/"[^"]+"\s*:/.test(txt) && txt.length >= 20);
+        if (looksLikeJson && txt.length > bestPartial.length) bestPartial = txt;
+      }
+
+      // Pass 3: quét toàn bộ text của scope nếu JSON không nằm trong thẻ code chuẩn
+      const scopeText = String(scope.innerText || scope.textContent || '').trim();
+      if (scopeText) {
+        if (!fallbackText) fallbackText = scopeText;
+        const validInScope = extractValidJsonString(scopeText);
+        if (validInScope) return { json: validInScope, partial: scopeText, text: scopeText };
+        if (!bestPartial && scopeText.includes('{') && scopeText.includes('}')) {
+          bestPartial = scopeText;
+        }
+      }
+    }
+
+    return { json: null, partial: bestPartial, text: fallbackText };
+  }
+
   function captureLatestAssistantText() {
-    const last = listAssistantMsgs().at(-1);
-    if (!last) return '';
-    const code = [...last.querySelectorAll('pre code, pre')].at(-1);
-    return ((code?.innerText || code?.textContent) || last.innerText || last.textContent || '').trim();
+    const assistantRes = extractBestJsonFromScopes(listAssistantMsgs());
+    if (assistantRes.json) return assistantRes.json;
+
+    const postTurns = getTurnsAfterLastUser();
+    if (Array.isArray(postTurns) && postTurns.length) {
+      const postRes = extractBestJsonFromScopes(postTurns);
+      if (postRes.json) return postRes.json;
+      if (postRes.partial.length > assistantRes.partial.length) return postRes.partial;
+      if (!assistantRes.text && postRes.text) return postRes.text;
+    }
+
+    // Fallback toàn khung main: quét thẳng các khối code </> JSON nếu ChatGPT đổi cấu trúc turn
+    const mainRoot = document.querySelector('main') || document.body;
+    if (mainRoot) {
+      const globalCodeEls = [...mainRoot.querySelectorAll('pre code, pre, .cm-content, [role="code"]')]
+        .filter((el) => !isExcludedNode(el) && !isUserNode(el));
+      let globalPartial = '';
+      for (let i = globalCodeEls.length - 1; i >= 0; i--) {
+        const txt = readCodeElementText(globalCodeEls[i]);
+        const valid = extractValidJsonString(txt);
+        if (valid) return valid;
+        if (!globalPartial && ((txt.includes('{') && txt.includes('}')) || (/"[^"]+"\s*:/.test(txt) && txt.length >= 20))) {
+          globalPartial = txt;
+        }
+      }
+      if (globalPartial.length > assistantRes.partial.length) return globalPartial;
+    }
+
+    return assistantRes.partial || assistantRes.text || '';
+  }
+
+  function findCopyButtonsForJson(turns = null) {
+    const scopes = Array.isArray(turns) && turns.length
+      ? turns
+      : [document.querySelector('main') || document.body].filter(Boolean);
+    const codeCardButtons = [];
+    const turnButtons = [];
+
+    const isCopyLike = (btn) => {
+      if (!btn || isExcludedNode(btn) || isUserNode(btn) || !isVisible(btn)) return false;
+      const hint = [
+        btn.getAttribute('data-testid') || '',
+        btn.getAttribute('aria-label') || '',
+        btn.getAttribute('title') || '',
+        btn.textContent || '',
+      ].join(' ');
+      return /copy-turn-action-button|\bcopy\b|sao\s*chép/i.test(hint);
+    };
+
+    for (const scope of scopes) {
+      for (const codeEl of scope.querySelectorAll('pre, .cm-editor, .cm-content, [role="code"]')) {
+        if (isExcludedNode(codeEl) || isUserNode(codeEl)) continue;
+        const card = codeEl.closest('div.rounded-2xl, div.rounded-xl, div.rounded-md, div.border, pre')?.parentElement || codeEl.parentElement?.parentElement;
+        if (!card || isUserNode(card)) continue;
+        for (const btn of card.querySelectorAll('button')) {
+          if (isCopyLike(btn) && !codeCardButtons.includes(btn)) codeCardButtons.push(btn);
+        }
+      }
+      for (const btn of scope.querySelectorAll('[data-testid="copy-turn-action-button"], button[aria-label*="Copy" i], button[aria-label*="Sao chép" i], button[title*="Copy" i], button[title*="Sao chép" i]')) {
+        if (isCopyLike(btn) && !codeCardButtons.includes(btn) && !turnButtons.includes(btn)) {
+          turnButtons.push(btn);
+        }
+      }
+    }
+
+    // Ưu tiên nút Copy của thẻ </> JSON mới nhất, rồi mới tới nút Copy của tin nhắn
+    return [...codeCardButtons.reverse(), ...turnButtons.reverse()];
+  }
+
+  async function captureLatestAssistantJsonAsync(turns = null) {
+    const domText = Array.isArray(turns) && turns.length
+      ? captureAssistantTextInTurns(turns)
+      : captureLatestAssistantText();
+    if (extractValidJsonString(domText)) return domText;
+
+    // Fallback: bấm nút Copy của thẻ </> JSON / tin nhắn mới nhất để lấy full JSON (vượt virtualized CodeMirror)
+    const copyBtns = findCopyButtonsForJson(turns);
+    for (const btn of copyBtns.slice(0, 3)) {
+      try {
+        btn.click();
+        await sleep(240);
+        const clip = await navigator.clipboard?.readText?.();
+        const valid = extractValidJsonString(clip);
+        if (valid) return valid;
+      } catch {}
+    }
+
+    // Fallback cuối: đọc clipboard hiện tại (phòng user vừa tự bấm nút Copy trên ChatGPT)
+    try {
+      const clip = await navigator.clipboard?.readText?.();
+      const valid = extractValidJsonString(clip);
+      if (valid) return valid;
+    } catch {}
+
+    return domText;
   }
 
   // --------- Queue & Actions ---------
@@ -609,22 +820,22 @@
     render();
     try {
       if (cur.kind === 'concept_analysis') {
-        const rawText = captureLatestAssistantText();
-        if (!rawText) throw new Error('Chưa thấy câu trả lời nào của ChatGPT trong khung chat.');
+        const rawText = await captureLatestAssistantJsonAsync();
+        if (!rawText) throw new Error('Chưa thấy câu trả lời JSON nào của ChatGPT trong khung chat (hãy bấm nút Copy trên khối JSON rồi thử lại).');
         setStatus('Đang gửi JSON phân tích về Video Studio…', 'muted');
         const res = await sendBg({ type: 'SUBMIT_CONCEPT_JSON', id: cur.id, rawText });
         if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON phân tích');
         setStatus(`✓ Đã lưu phân tích 6 lớp cho "${cur.label}"!`, 'ok');
       } else if (cur.kind === 'dance_patch_diff') {
-        const rawText = captureLatestAssistantText();
-        if (!rawText) throw new Error('Chưa thấy câu trả lời nào của ChatGPT trong khung chat.');
+        const rawText = await captureLatestAssistantJsonAsync();
+        if (!rawText) throw new Error('Chưa thấy câu trả lời JSON nào của ChatGPT trong khung chat (hãy bấm nút Copy trên khối JSON rồi thử lại).');
         setStatus('Đang gửi danh sách đoạn sai về Video Studio…', 'muted');
         const res = await sendBg({ type: 'SUBMIT_DANCE_PATCH_JSON', id: cur.id, rawText });
         if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON đoạn sai');
         setStatus(`✓ Đã gửi kết quả so sánh cho "${cur.label}"!`, 'ok');
       } else if (cur.kind === 'video_motion_analysis') {
-        const rawText = captureLatestAssistantText();
-        if (!rawText) throw new Error('Chưa thấy câu trả lời nào của ChatGPT trong khung chat.');
+        const rawText = await captureLatestAssistantJsonAsync();
+        if (!rawText) throw new Error('Chưa thấy câu trả lời JSON nào của ChatGPT trong khung chat (hãy bấm nút Copy trên khối JSON rồi thử lại).');
         setStatus('Đang gửi JSON chuyển động video về Video Studio…', 'muted');
         const res = await sendBg({ type: 'SUBMIT_MOTION_JSON', id: cur.id, rawText });
         if (!res?.ok) throw new Error(res?.error || 'Lỗi lưu JSON chuyển động video');
@@ -723,14 +934,9 @@
 
   function captureAssistantTextInTurns(turns) {
     if (!Array.isArray(turns) || !turns.length) return captureLatestAssistantText();
-    const msgs = [];
-    for (const t of turns) {
-      for (const m of t.querySelectorAll('[data-message-author-role="assistant"]')) msgs.push(m);
-    }
-    const last = msgs.at(-1);
-    if (!last) return '';
-    const code = [...last.querySelectorAll('pre code, pre')].at(-1);
-    return ((code?.innerText || code?.textContent) || last.innerText || last.textContent || '').trim();
+    const res = extractBestJsonFromScopes(turns);
+    if (res.json) return res.json;
+    return res.partial || res.text || '';
   }
 
   async function waitForNewAssistantJson({ beforeUserCount = 0, timeoutMs = 240_000, statusPrefix = '' } = {}) {
@@ -761,7 +967,8 @@
       }
 
       const txt = captureAssistantTextInTurns(postTurns);
-      const looksJson = txt.includes('{') && txt.includes('}');
+      const validJson = extractValidJsonString(txt);
+      const looksJson = Boolean(validJson) || (txt.includes('{') && txt.includes('}')) || (/"[a-zA-Z0-9_]+":/.test(txt) && txt.includes('}'));
       if (!generating && txt && REFUSAL_RE.test(txt) && !looksJson) {
         throw new Error(`ChatGPT từ chối: ${txt.slice(0, 140)}`);
       }
@@ -774,7 +981,10 @@
         if (statusPrefix) {
           setStatus(`${statusPrefix} (đã nhận JSON, xác nhận ${Math.min(stable, 2)}/2…)`, 'ok');
         }
-        if (stable >= 2) return txt;
+        if (stable >= 2) {
+          if (validJson) return validJson;
+          return await captureLatestAssistantJsonAsync(postTurns);
+        }
       } else if (statusPrefix) {
         setStatus(`${statusPrefix} (${generating ? 'ChatGPT đang viết kịch bản JSON…' : 'chờ JSON hoàn chỉnh…'})`, 'muted');
       }

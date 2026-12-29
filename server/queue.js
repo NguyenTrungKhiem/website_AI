@@ -35,11 +35,14 @@ const assetPath = (id) => assetOf(id)?.path || null;
 // Ảnh do Flow tạo (có flowTitle) -> { đường dẫn file: tên trên Flow } để flow.js dùng lại, không tải lên lại
 const flowRefsOf = (...ids) => Object.fromEntries(ids.map(assetOf).filter((a) => a?.flowTitle).map((a) => [a.path, a.flowTitle]));
 
+const isExternalWaitingJob = (meta) =>
+  engineName() !== 'mock' && (meta?.imageEngine === 'chatgpt-manual' || meta?.videoEngine === 'muse');
+
 export function createJob({
   type, batchId, videoPath, videoLabel, prompt = '', rawPrompt, assets = {}, parentJobId, sourceRange,
   template, imagePaths, runId, stage, meta,
 }) {
-  const isManualChatgpt = engineName() !== 'mock' && meta?.imageEngine === 'chatgpt-manual';
+  const isWaitingManual = isExternalWaitingJob(meta);
   const job = {
     id: newId(),
     type,
@@ -56,7 +59,7 @@ export function createJob({
     meta: meta || null, // thông tin thêm, vd. { cleanOf: assetId, kind } cho job tạo ảnh sản phẩm sạch
     prompt,
     rawPrompt: !!rawPrompt,
-    status: isManualChatgpt ? 'waiting_manual' : 'queued',
+    status: isWaitingManual ? 'waiting_manual' : 'queued',
     error: null,
     attempts: [],
     outputPath: null,
@@ -65,7 +68,7 @@ export function createJob({
   };
   db.jobs.unshift(job);
   save();
-  if (!isManualChatgpt) pump();
+  if (!isWaitingManual) pump();
   return job;
 }
 
@@ -111,7 +114,7 @@ export function retryJob(job, { prompt } = {}) {
   if (job.status === 'running' || job.status === 'queued') return job;
   if (job.type === 'import') throw new Error('Video nhập từ máy không tạo lại được — nhập file khác nếu cần.');
   if (typeof prompt === 'string') job.prompt = prompt;
-  if (engineName() !== 'mock' && job.meta?.imageEngine === 'chatgpt-manual') {
+  if (isExternalWaitingJob(job.meta)) {
     job.status = 'waiting_manual';
     job.error = null;
     save();
@@ -258,7 +261,7 @@ export function pump() {
   }
   for (const job of db.jobs.slice().reverse()) {
     if (job.status !== 'queued' || running.has(job.id)) continue;
-    if (!isMock && job.meta?.imageEngine === 'chatgpt-manual') continue;
+    if (!isMock && (job.meta?.imageEngine === 'chatgpt-manual' || job.meta?.videoEngine === 'muse')) continue;
     const bucket = jobEngineBucket(job);
     if (activeBuckets.has(bucket)) continue;
     activeBuckets.add(bucket);
@@ -566,7 +569,13 @@ export function getJobManualInfo(job) {
   }
 
   const basePrompt = job.attempts?.at(-1)?.finalPrompt || prep.prompt || job.prompt || '';
-  const manualPrompt = buildManualFlowPrompt(basePrompt, prep.images || [], prep.flowRefs || {});
+  const manualPrompt = job.meta?.videoEngine === 'muse'
+    ? museWeb.adaptPromptForMuse(basePrompt, (prep.images || []).length, {
+        duration: job.meta?.flowDuration || job.meta?.duration || db.settings.flowDuration || '10s',
+        aspectRatio: job.meta?.aspectRatio || db.settings.aspectRatio || '9:16',
+        silent: job.meta?.flowVideoAudio !== 'sound',
+      })
+    : buildManualFlowPrompt(basePrompt, prep.images || [], prep.flowRefs || {});
   return {
     manualPrompt,
     rawPrompt: basePrompt,

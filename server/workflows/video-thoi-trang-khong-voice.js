@@ -1015,7 +1015,7 @@ export default {
       label: 'Nền tảng tạo video',
       options: [
         { value: 'flow', label: 'Google Flow (Mặc định)' },
-        { value: 'muse', label: 'Muse AI (https://muse.ai/ · Playwright)' },
+        { value: 'muse', label: 'Muse AI (Tracking tab Chrome cá nhân có VPN Mỹ)' },
       ],
       default: 'flow',
     },

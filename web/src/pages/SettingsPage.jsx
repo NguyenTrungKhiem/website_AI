@@ -31,62 +31,63 @@ function Field({ s, set, path, label, type = 'text', hint, options }) {
 
 function MuseWebPanel({ s, set }) {
   const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
+  const [copied, setCopied] = useState(false);
   const refresh = () => api.museWebStatus().then(setStatus).catch(() => {});
-  useEffect(() => { refresh(); }, []);
-  const open = async () => {
-    setBusy(true);
-    setMsg('');
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 4000);
+    return () => clearInterval(t);
+  }, []);
+
+  const extPath = status?.extensionPath || 'extensions/chatgpt-helper';
+  const lastSeenSec = status?.lastSeenAt ? Math.max(0, Math.round((Date.now() - status.lastSeenAt) / 1000)) : null;
+
+  const copyExtPath = async () => {
     try {
-      const r = await api.openMuseWeb(s.museWebUrl || 'https://muse.ai/');
-      setStatus(r);
-      setMsg('Đã mở cửa sổ Chrome Muse AI. Đăng nhập tài khoản của bạn 1 lần rồi quay lại chọn Muse AI trong mục Tuỳ chọn.');
-    } catch (e) {
-      setMsg(`Lỗi: ${e.message}`);
-    } finally {
-      setBusy(false);
-    }
+      await navigator.clipboard?.writeText(extPath);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {}
   };
-  const close = async () => {
-    setBusy(true);
-    setMsg('');
-    try {
-      const r = await api.closeMuseWeb();
-      setStatus(r);
-      setMsg('Đã đóng Chrome Muse AI.');
-    } catch (e) {
-      setMsg(`Lỗi: ${e.message}`);
-    } finally {
-      setBusy(false);
-    }
-  };
+
   return (
     <div className="card stack">
-      <h2>🎬 Muse AI (https://muse.ai/ · Playwright)</h2>
+      <h2>🎬 Muse AI (Tracking trực tiếp tab Chrome cá nhân có VPN Mỹ)</h2>
       <p className="muted small">
-        Chạy bằng hồ sơ Chrome riêng (<code>data/muse-chrome</code>, port <code>9338</code>), độc lập với Google Flow. Mở cửa sổ để đăng nhập 1 lần, sau đó chọn <b>Muse AI</b> ở mục <b>Nền tảng tạo video</b> trong <i>Video bán hàng thời trang không voice (Nữ &amp; Nam)</i>.
+        Web <b>KHÔNG mở cửa sổ Chrome hay tab mới</b>. Extension chạy thẳng trong tab <code>https://muse.ai/</code> mà bạn tự mở trên Chrome cá nhân (đang bật VPN Mỹ &amp; đăng nhập sẵn).
       </p>
       <div className="grid2">
         <Field {...{ s, set }} path="museWebUrl" label="URL Muse AI" hint="Mặc định: https://muse.ai/" />
         <div className="stack" style={{ gap: 6, justifyContent: 'flex-end' }}>
           <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span className={`badge ${status?.browserOpen ? 'green' : 'gray'}`}>
-              {status?.browserOpen ? 'Chrome Muse đang mở' : 'Chrome Muse chưa mở'}
+            <span className={`badge ${status?.extensionConnected ? 'green' : 'gray'}`}>
+              {status?.extensionConnected
+                ? `🟢 Tab Muse AI cá nhân đang kết nối (${lastSeenSec ?? 0}s trước)`
+                : '⚪ Chưa thấy tab muse.ai kết nối'}
             </span>
-            {status?.profileExists && <small className="muted">Đã có profile lưu phiên</small>}
+            {status?.extensionConnected && status?.autoTrack && (
+              <span className="badge green">⚡ Auto-Track ON</span>
+            )}
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="primary" disabled={busy} onClick={open}>
-              🌐 Mở Chrome Muse AI (đăng nhập)
-            </button>
-            <button type="button" disabled={busy || !status?.browserOpen} onClick={close}>
-              ✖ Đóng Chrome Muse AI
+          {status?.extensionConnected && status?.tabUrl && (
+            <small className="muted mono" style={{ wordBreak: 'break-all' }}>{status.tabUrl}</small>
+          )}
+          <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <code className="small" style={{ flex: '1 1 180px', wordBreak: 'break-all' }}>{extPath}</code>
+            <button type="button" className="small-btn" onClick={copyExtPath}>
+              {copied ? '✓ Đã copy' : '📋 Copy đường dẫn'}
             </button>
           </div>
         </div>
       </div>
-      {msg && <small className={msg.startsWith('Lỗi:') ? 'err' : 'muted'}>{msg}</small>}
+      <div className="alert small" style={{ background: 'var(--panel2)', border: '1px solid var(--line)', borderRadius: 8, padding: 10 }}>
+        <b>3 bước kết nối nhanh:</b>
+        <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
+          <li>Mở <code>chrome://extensions</code> trên Chrome cá nhân → bấm <b>Reload 🔄</b> ở tiện ích <b>Video Studio – ChatGPT &amp; Muse AI Helper</b> (hoặc <i>Load unpacked</i> thư mục trên).</li>
+          <li>Tự mở sẵn tab <code>https://muse.ai/</code> trên Chrome cá nhân đang bật <b>VPN Mỹ</b> và đăng nhập.</li>
+          <li>Trong khung nổi góc dưới phải trên trang <code>muse.ai</code>, bật <b>⚡ Tự động theo dõi &amp; chạy</b> (hoặc bấm <b>🔍 Gửi DOM về Studio</b> nếu cần tinh chỉnh selector).</li>
+        </ol>
+      </div>
     </div>
   );
 }

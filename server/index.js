@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { db, save, DIRS, DATA_DIR, newId, mediaUrl, updateSettings } from './db.js';
@@ -282,9 +283,24 @@ app.post('/api/chatgpt-web/close', wrap(async (req, res) => {
   await closeChatgptBrowser();
   res.json({ ok: true, ...chatgptWebStatus() });
 }));
-// Muse AI Web (Playwright trên profile riêng data/muse-chrome, port 9338)
+// Muse AI: tracking trực tiếp trong tab https://muse.ai/ cá nhân (có VPN Mỹ) qua Chrome extension v1.3.0
+const EXTENSION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extensions/chatgpt-helper');
+let museHelperLastSeen = { ts: 0, url: '', autoTrack: false, version: '' };
+
+function museExtensionStatus() {
+  const connected = museHelperLastSeen.ts > 0 && (Date.now() - museHelperLastSeen.ts) < 15000;
+  return {
+    extensionConnected: connected,
+    lastSeenAt: museHelperLastSeen.ts || null,
+    tabUrl: museHelperLastSeen.url || '',
+    autoTrack: !!museHelperLastSeen.autoTrack,
+    extensionVersion: museHelperLastSeen.version || '',
+    extensionPath: EXTENSION_DIR,
+  };
+}
+
 app.get('/api/muse-web/status', (req, res) => {
-  res.json(museWebStatus());
+  res.json({ ...museWebStatus(), ...museExtensionStatus() });
 });
 app.post('/api/muse-web/open', wrap(async (req, res) => {
   res.json({ ok: true, ...(await showMuseWindow(req.body?.url || db.settings.museWebUrl || DEFAULT_MUSE_WEB_URL)) });
@@ -1264,7 +1280,7 @@ app.post('/api/shop-batch/import-product-images', extCors, wrap(async (req, res)
 app.options('/api/chatgpt-helper/tasks', extCors);
 app.get('/api/chatgpt-helper/tasks', extCors, wrap(async (_req, res) => {
   const jobs = db.jobs
-    .filter((j) => j.status === 'waiting_manual')
+    .filter((j) => j.status === 'waiting_manual' && j.meta?.videoEngine !== 'muse')
     .filter((j) => !(j.stage === 'tryon' && j.meta?.tryOnKey))
     .slice()
     .sort((a, b) => (a.meta?.outfitIndex ?? 999) - (b.meta?.outfitIndex ?? 999) || (a.createdAt || 0) - (b.createdAt || 0))
@@ -1406,6 +1422,120 @@ app.post('/api/chatgpt-helper/concepts/:id/result', extCors, wrap(async (req, re
     modelLabel: req.body?.modelLabel || '6.3 Astra',
   });
   res.json({ ok: true, concept });
+}));
+
+// ---------- Tiện ích Chrome: Video Studio – Muse AI Helper (tracking trực tiếp tab muse.ai cá nhân có VPN Mỹ) ----------
+app.options('/api/muse-helper/tasks', extCors);
+app.get('/api/muse-helper/tasks', extCors, wrap(async (req, res) => {
+  museHelperLastSeen = {
+    ts: Date.now(),
+    url: String(req.query?.url || '').slice(0, 300),
+    autoTrack: req.query?.autoTrack === '1',
+    version: String(req.query?.v || '').slice(0, 32),
+  };
+  const baseUrl = `http://127.0.0.1:${PORT}`;
+  const tasks = db.jobs
+    .filter((j) => j.status === 'waiting_manual' && j.meta?.videoEngine === 'muse')
+    .slice()
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    .map((j) => {
+      const info = getJobManualInfo(j);
+      const imageFiles = info.inputFiles.filter((f) => f.kind === 'image');
+      return {
+        id: j.id,
+        runId: j.runId || null,
+        label: j.videoLabel || j.id,
+        stage: j.stage || 'video',
+        prompt: info.manualPrompt,
+        duration: j.meta?.flowDuration || j.meta?.duration || db.settings.flowDuration || '10s',
+        aspectRatio: j.meta?.aspectRatio || db.settings.aspectRatio || '9:16',
+        createdAt: j.createdAt || 0,
+        files: imageFiles.map((f, idx) => ({
+          index: idx + 1,
+          name: path.basename(f.path),
+          label: f.label || path.basename(f.path),
+          url: `${baseUrl}/api/muse-helper/jobs/${encodeURIComponent(j.id)}/file/${idx + 1}`,
+        })),
+      };
+    });
+  res.json({ ok: true, count: tasks.length, tasks });
+}));
+
+app.options('/api/muse-helper/jobs/:id/file/:idx', extCors);
+app.get('/api/muse-helper/jobs/:id/file/:idx', extCors, wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) return res.status(404).json({ error: 'Không tìm thấy job' });
+  const info = getJobManualInfo(job);
+  const imageFiles = info.inputFiles.filter((f) => f.kind === 'image');
+  const idx = Number(req.params.idx) - 1;
+  const target = imageFiles[idx];
+  if (!target || !target.path || !fs.existsSync(target.path)) {
+    return res.status(404).json({ error: 'Không tìm thấy file ảnh đầu vào' });
+  }
+  res.sendFile(path.resolve(target.path));
+}));
+
+app.options('/api/muse-helper/jobs/:id/result', extCors);
+app.post('/api/muse-helper/jobs/:id/result', extCors, upload.single('file'), wrap(async (req, res) => {
+  const job = db.jobs.find((j) => j.id === req.params.id);
+  if (!job) {
+    if (req.file?.path) rm(req.file.path);
+    return res.status(404).json({ error: 'Không tìm thấy job' });
+  }
+  const note = String(req.body?.note || '').trim() || 'Tự động lấy từ tab Muse AI (Extension)';
+  let tmpPath = null;
+  let shouldCleanup = false;
+  try {
+    if (req.file) {
+      if (!req.file.size || req.file.size < 512) {
+        rm(req.file.path);
+        throw new Error(`Video gửi về quá nhỏ (${req.file.size || 0} bytes), có thể bị lỗi.`);
+      }
+      const origExt = path.extname(req.file.originalname || '').toLowerCase();
+      const mime = String(req.file.mimetype || '').toLowerCase();
+      let ext = ['.mp4', '.webm', '.mov'].includes(origExt) ? origExt : '';
+      if (!ext) {
+        if (mime.includes('webm')) ext = '.webm';
+        else if (mime.includes('quicktime') || mime.includes('mov')) ext = '.mov';
+        else ext = '.mp4';
+      }
+      if (path.extname(req.file.path).toLowerCase() === ext) {
+        tmpPath = req.file.path;
+      } else {
+        tmpPath = `${req.file.path}${ext}`;
+        fs.renameSync(req.file.path, tmpPath);
+      }
+      shouldCleanup = true;
+    } else if (req.body?.dataUrl) {
+      const dataUrl = String(req.body.dataUrl || '').trim();
+      const m = dataUrl.match(/^data:(?:video|application)\/([a-zA-Z0-9.+-]+);base64,(.+)$/s);
+      if (!m) throw new Error('Dữ liệu video không hợp lệ (cần multipart file hoặc data:video/...;base64,...)');
+      const rawSub = m[1].toLowerCase();
+      const ext = rawSub.includes('webm') ? '.webm' : rawSub.includes('quicktime') || rawSub.includes('mov') ? '.mov' : '.mp4';
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length < 512) throw new Error(`Video gửi về quá nhỏ (${buf.length} bytes), có thể bị lỗi.`);
+      tmpPath = path.join(DIRS.tmp, `muse-helper-${newId()}${ext}`);
+      fs.writeFileSync(tmpPath, buf);
+      shouldCleanup = true;
+    } else {
+      throw new Error('Thiếu file video (gửi multipart field "file" hoặc JSON "dataUrl").');
+    }
+
+    const updated = await applyManualFileToJob(job, tmpPath, { note, source: 'muse-helper' });
+    res.json({ ok: true, job: viewJob(updated) });
+  } finally {
+    if (shouldCleanup && tmpPath) rm(tmpPath);
+    if (req.file?.path && req.file.path !== tmpPath) rm(req.file.path);
+  }
+}));
+
+app.options('/api/muse-helper/dom-snapshot', extCors);
+app.post('/api/muse-helper/dom-snapshot', extCors, wrap(async (req, res) => {
+  fs.mkdirSync(DIRS.tmp, { recursive: true });
+  const snapshotPath = path.join(DIRS.tmp, 'muse-dom-snapshot.json');
+  const payload = { savedAt: new Date().toISOString(), ...(req.body || {}) };
+  fs.writeFileSync(snapshotPath, JSON.stringify(payload, null, 2), 'utf8');
+  res.json({ ok: true, path: snapshotPath });
 }));
 
 app.options('/api/chatgpt-helper/video-motions/:id/result', extCors);

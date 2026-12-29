@@ -728,21 +728,7 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
                 </select>
               </label>
               {o.key === 'videoEngine' && effectiveOptions.videoEngine === 'muse' && (
-                <div className="row between" style={{ gap: 8, flexWrap: 'wrap', padding: '8px 10px', borderRadius: 8, background: 'rgba(56, 189, 248, 0.10)', border: '1px solid rgba(56, 189, 248, 0.35)', alignItems: 'center' }}>
-                  <small className="muted" style={{ flex: '1 1 220px' }}>
-                    🎬 <b>Muse AI (Playwright):</b> Ảnh xem trước 0 credit vẫn tạo trên Google Flow; bước render video sẽ chạy trên Chrome riêng của <code>muse.ai</code> (port <code>9338</code>).
-                  </small>
-                  <button
-                    type="button"
-                    className="small-btn primary"
-                    disabled={busy}
-                    onClick={() => run(async () => {
-                      await api.openMuseWeb(state.settings?.museWebUrl || 'https://muse.ai/');
-                    })}
-                  >
-                    🌐 Mở Chrome Muse AI (đăng nhập)
-                  </button>
-                </div>
+                <MuseTrackingBanner go={go} />
               )}
             </React.Fragment>
           ) : (
@@ -786,6 +772,47 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
         runs.map((r) => <RunCard key={r.id} run={r} state={state} refresh={refresh} go={go} />)
       )}
     </section>
+  );
+}
+
+function MuseTrackingBanner({ go }) {
+  const [st, setSt] = useState(null);
+  useEffect(() => {
+    const check = () => api.museWebStatus().then(setSt).catch(() => setSt(null));
+    check();
+    const t = setInterval(check, 4000);
+    return () => clearInterval(t);
+  }, []);
+  const connected = !!st?.extensionConnected;
+  return (
+    <div
+      className="row between"
+      style={{
+        gap: 8,
+        flexWrap: 'wrap',
+        padding: '8px 10px',
+        borderRadius: 8,
+        background: connected ? 'rgba(16, 185, 129, 0.10)' : 'rgba(245, 158, 11, 0.10)',
+        border: connected ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(245, 158, 11, 0.35)',
+        alignItems: 'center',
+      }}
+    >
+      <small className="muted" style={{ flex: '1 1 240px' }}>
+        {connected ? (
+          <>
+            <b>🟢 Tab Muse AI cá nhân đang kết nối</b>
+            {st?.autoTrack ? ' (Auto-Track ON)' : ''} — bấm Chạy, extension sẽ tự nhận job ngay trong tab <code>muse.ai</code> đang mở (không mở tab mới).
+          </>
+        ) : (
+          <>
+            <b>🟠 Chưa thấy tab muse.ai kết nối</b> — mở sẵn <code>https://muse.ai/</code> trên Chrome cá nhân (đang bật VPN Mỹ) &amp; Reload extension <code>extensions/chatgpt-helper</code>.
+          </>
+        )}
+      </small>
+      <button type="button" className="small-btn" onClick={() => go?.('settings')}>
+        ⚙ Cài đặt Muse AI
+      </button>
+    </div>
   );
 }
 

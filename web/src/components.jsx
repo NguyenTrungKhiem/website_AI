@@ -1352,6 +1352,7 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
   };
 
   const isManualChatgpt = job.meta?.imageEngine === 'chatgpt-manual';
+  const isManualMuse = job.meta?.videoEngine === 'muse';
 
   const openInputsAndCopy = () =>
     run(async () => {
@@ -1360,7 +1361,7 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
       if (textToCopy) await navigator.clipboard?.writeText(textToCopy).catch(() => {});
       setManualMsg(
         res.inputCount > 0
-          ? `✓ Đã mở ${res.inputCount} ảnh (01..${String(res.inputCount).padStart(2, '0')}) & copy prompt! Dán sang ChatGPT cá nhân.`
+          ? `✓ Đã mở ${res.inputCount} ảnh (01..${String(res.inputCount).padStart(2, '0')}) & copy prompt! Dán sang ${isManualMuse ? 'tab Muse AI cá nhân' : 'ChatGPT cá nhân'}.`
           : '✓ Đã mở thư mục & copy prompt!'
       );
     });
@@ -1442,7 +1443,20 @@ export function JobCard({ job, refresh, selectable, selected, onToggle, compact 
           </figcaption>
         </figure>
       </div>
-      {job.status === 'waiting_manual' && (
+      {job.status === 'waiting_manual' && isManualMuse && (
+        <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 8, background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.35)' }}>
+          <small><b>🎬 Chờ tab Muse AI cá nhân (VPN Mỹ)</b> — Extension <code>Video Studio Helper</code> sẽ tự nhận job ngay trong tab <code>muse.ai</code> bạn đang mở (không mở tab mới). Hoặc nạp file MP4 tải về:</small>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
+            <button type="button" className="small-btn primary" disabled={busy} onClick={openInputsAndCopy}>
+              📂 Mở ảnh + 📋 Copy Prompt
+            </button>
+            <button type="button" className="small-btn" disabled={busy} onClick={importDownloads}>
+              📥 Lấy từ Downloads
+            </button>
+          </div>
+        </div>
+      )}
+      {job.status === 'waiting_manual' && !isManualMuse && (
         <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 8, background: 'rgba(139, 92, 246, 0.12)', border: '1px solid rgba(139, 92, 246, 0.35)' }}>
           <small><b>🖐 Tạo ảnh trên Chrome ChatGPT cá nhân</b> (kéo ảnh <code>01..{String(job.inputCount || 2).padStart(2, '0')}</code> + dán prompt → tải ảnh về → bấm Lấy từ Downloads):</small>
           <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>

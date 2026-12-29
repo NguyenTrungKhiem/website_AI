@@ -526,7 +526,7 @@ console.log('▶ Test 5: Kiểm tra cầu nối ChatGPT Helper extension (dataUr
   const manifestPath = path.resolve('extensions/chatgpt-helper/manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.0.3');
+  assert.match(manifest.version, /^1\.\d+\.\d+$/);
   assert.ok(manifest.host_permissions?.includes('https://*.oaiusercontent.com/*'));
   assert.ok(manifest.content_scripts?.[0]?.matches?.includes('https://chatgpt.com/*'));
 

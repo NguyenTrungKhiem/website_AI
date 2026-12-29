@@ -15,7 +15,7 @@ process.env.DATA_DIR = TMP_DATA;
 
 const { db, save, DIRS, newId } = await import('../server/db.js');
 const { adaptPromptForMuse, isMusePolicyRefusal, DEFAULT_MUSE_WEB_URL } = await import('../server/museWeb.js');
-const { jobEngineBucket } = await import('../server/queue.js');
+const { jobEngineBucket, createJob, retryJob, getJobManualInfo, applyManualFileToJob } = await import('../server/queue.js');
 const { createRun, resumeRun } = await import('../server/workflows/runner.js');
 const wfNu = (await import('../server/workflows/video-thoi-trang-khong-voice.js')).default;
 const wfNam = (await import('../server/workflows/video-thoi-trang-khong-voice-nam.js')).default;
@@ -36,6 +36,14 @@ function makePng(file, color = '0xE8DCD0') {
     '-frames:v', '1', file,
   ], { windowsHide: true });
   if (r.status !== 0) throw new Error('ffmpeg makePng failed: ' + r.stderr?.toString());
+}
+
+function makeMp4(file, dur = 1) {
+  const r = spawnSync(ffmpegPath, [
+    '-y', '-f', 'lavfi', '-i', `testsrc=size=360x640:rate=24:duration=${dur}`,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
+  ], { windowsHide: true });
+  if (r.status !== 0) throw new Error('ffmpeg makeMp4 failed: ' + r.stderr?.toString());
 }
 
 let exitCode = 0;
@@ -148,7 +156,49 @@ try {
   assert.equal(mFlow.watermarkRemoved, true);
   console.log('  ✓ Test 4 PASS');
 
-  console.log('\n🎉 TẤT CẢ 4 BÀI TEST MUSE AI VIDEO WORKFLOW ĐỀU PASS 100%!');
+  // ---- Test 5: Non-mock waiting_manual tracking + isolation + MP4 applyManualFileToJob ----
+  console.log('▶ Test 5: Non-mock waiting_manual, ChatGPT isolation & applyManualFileToJob (MP4)...');
+  db.settings.engine = 'flow';
+  const museJob = createJob({
+    type: 'video',
+    videoLabel: 'Test Muse Tracking',
+    prompt: 'Make @Image1 walk gracefully wearing @Image2.',
+    imagePaths: [modelImg, frontImg],
+    meta: { videoEngine: 'muse', flowDuration: '10s', aspectRatio: '9:16', flowVideoAudio: 'mute' },
+  });
+  assert.equal(museJob.status, 'waiting_manual', 'Non-mock Muse video job phải ở waiting_manual (không mở Playwright/Chrome)');
+
+  const manualInfo = getJobManualInfo(museJob);
+  assert.ok(!/@Image\d+/i.test(manualInfo.manualPrompt), 'manualPrompt cho Muse không được còn thẻ @Image');
+  assert.ok(manualInfo.manualPrompt.includes('9:16') && manualInfo.manualPrompt.includes('10s'));
+  assert.equal(manualInfo.inputFiles.filter((f) => f.kind === 'image').length, 2);
+
+  // Kiểm tra lọc cách ly khỏi ChatGPT Helper
+  const chatgptJobs = db.jobs.filter((j) => j.status === 'waiting_manual' && j.meta?.videoEngine !== 'muse');
+  assert.ok(!chatgptJobs.some((j) => j.id === museJob.id), 'Muse job không được lọt vào danh sách ChatGPT Helper');
+  const museJobs = db.jobs.filter((j) => j.status === 'waiting_manual' && j.meta?.videoEngine === 'muse');
+  assert.ok(museJobs.some((j) => j.id === museJob.id), 'Muse job phải nằm trong danh sách Muse Helper');
+
+  // Retry cũng phải giữ nguyên waiting_manual
+  museJob.status = 'failed';
+  retryJob(museJob);
+  assert.equal(museJob.status, 'waiting_manual', 'retryJob của Muse phải về lại waiting_manual');
+
+  // Nạp file MP4 thật giả lập extension upload về Studio
+  const dummyMp4 = path.join(TMP_DATA, 'muse-out.mp4');
+  makeMp4(dummyMp4, 1);
+  await applyManualFileToJob(museJob, dummyMp4, { note: 'Test Muse Extension', source: 'muse-helper' });
+  assert.equal(museJob.status, 'done');
+  assert.ok(museJob.outputPath && museJob.outputPath.endsWith('.mp4') && fs.existsSync(museJob.outputPath));
+  assert.equal(museJob.attempts.at(-1)?.engine, 'muse-helper');
+
+  // Dọn test job
+  db.jobs = db.jobs.filter((j) => j.id !== museJob.id);
+  db.settings.engine = 'mock';
+  save();
+  console.log('  ✓ Test 5 PASS');
+
+  console.log('\n🎉 TẤT CẢ 5 BÀI TEST MUSE AI VIDEO WORKFLOW ĐỀU PASS 100%!');
 } catch (e) {
   console.log('❌ TEST FAILED:', e?.stack || e);
   exitCode = 1;
