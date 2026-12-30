@@ -563,12 +563,10 @@ function resolveDrawtextFont() {
   return null;
 }
 
-async function buildSingleContactSheet(videoPath, timestamps, outPng) {
+export async function buildSingleContactSheet(videoPath, timestamps, outPng, { tileW = 270, tileH = 480 } = {}) {
   const tmpDir = path.join(path.dirname(outPng), `_sheet_tmp_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   const fontEsc = resolveDrawtextFont();
-  const tileW = 270;
-  const tileH = 480;
   try {
     const frameFiles = [];
     for (let i = 0; i < timestamps.length; i++) {
@@ -606,6 +604,76 @@ async function buildSingleContactSheet(videoPath, timestamps, outPng) {
     }).join('|');
     const tags = frameFiles.map((_, i) => `[${i}:v]`).join('');
     const fc = `${tags}xstack=inputs=${frameFiles.length}:layout=${layout}[out]`;
+    await runFfmpeg(['-y', ...inputs, '-filter_complex', fc, '-map', '[out]', '-frames:v', '1', outPng]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return outPng;
+}
+
+/**
+ * Tạo ảnh so sánh điểm nối 2 hàng × 3 cột giữa cuối phân cảnh trước (prevVideoPath)
+ * và đầu phân cảnh hiện tại (currVideoPath). Mọi ô được scale+pad đồng kích thước trước khi xstack.
+ */
+export async function buildSeamCompareSheet({
+  prevVideoPath,
+  prevTimestamps = [],
+  prevLabels = [],
+  currVideoPath,
+  currTimestamps = [],
+  currLabels = [],
+  outPng,
+  tileW = 320,
+  tileH = 568,
+}) {
+  fs.mkdirSync(path.dirname(outPng), { recursive: true });
+  const tmpDir = path.join(path.dirname(outPng), `_seam_tmp_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const fontEsc = resolveDrawtextFont();
+  const renderTile = async (srcVideo, sec, labelText, boxColor, fileOut) => {
+    const t = Math.max(0, Number(sec) || 0);
+    const baseScale = `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2:black`;
+    const safeLabel = String(labelText || `${t.toFixed(1)}s`).replace(/:/g, '\\:').replace(/'/g, "\\'");
+    let drawn = false;
+    if (fontEsc) {
+      try {
+        const vf = `${baseScale},drawtext=fontfile='${fontEsc}':text='${safeLabel}':x=10:y=10:fontsize=24:fontcolor=white:box=1:boxcolor=${boxColor}@0.82:boxborderw=7`;
+        await runFfmpeg(['-y', '-ss', t.toFixed(2), '-i', srcVideo, '-frames:v', '1', '-vf', vf, fileOut]);
+        drawn = fs.existsSync(fileOut) && fs.statSync(fileOut).size > 200;
+      } catch {
+        drawn = false;
+      }
+    }
+    if (!drawn) {
+      await runFfmpeg(['-y', '-ss', t.toFixed(2), '-i', srcVideo, '-frames:v', '1', '-vf', baseScale, fileOut]);
+    }
+    // Phòng trường hợp -ss quá sát EOF (video ít fps như 15fps) khiến FFmpeg xuất 0 frame -> lùi nhẹ bằng -sseof
+    if (!fs.existsSync(fileOut) || fs.statSync(fileOut).size === 0) {
+      await runFfmpeg(['-y', '-sseof', '-0.25', '-i', srcVideo, '-frames:v', '1', '-vf', baseScale, fileOut]).catch(() => {});
+    }
+    if (!fs.existsSync(fileOut) || fs.statSync(fileOut).size === 0) {
+      await runFfmpeg(['-y', '-ss', '0.00', '-i', srcVideo, '-frames:v', '1', '-vf', baseScale, fileOut]);
+    }
+  };
+  try {
+    const tiles = [];
+    for (let i = 0; i < 3; i++) {
+      const fOut = path.join(tmpDir, `p_${i}.png`);
+      await renderTile(prevVideoPath, prevTimestamps[i] ?? 0, prevLabels[i] || `P-1 #${i + 1}`, '0x1e3a8a', fOut);
+      tiles.push(fOut);
+    }
+    for (let i = 0; i < 3; i++) {
+      const fOut = path.join(tmpDir, `c_${i}.png`);
+      await renderTile(currVideoPath, currTimestamps[i] ?? 0, currLabels[i] || `P #${i + 1}`, '0x7c2d12', fOut);
+      tiles.push(fOut);
+    }
+    const inputs = tiles.flatMap((f) => ['-i', f]);
+    const layout = [
+      `0_0`, `${tileW}_0`, `${tileW * 2}_0`,
+      `0_${tileH}`, `${tileW}_${tileH}`, `${tileW * 2}_${tileH}`,
+    ].join('|');
+    const tags = tiles.map((_, i) => `[${i}:v]`).join('');
+    const fc = `${tags}xstack=inputs=6:layout=${layout}[out]`;
     await runFfmpeg(['-y', ...inputs, '-filter_complex', fc, '-map', '[out]', '-frames:v', '1', outPng]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

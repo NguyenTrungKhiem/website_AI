@@ -110,10 +110,21 @@ export async function createImportJob({ file, name, sourceRange, runId, stage, v
   return job;
 }
 
-export function retryJob(job, { prompt } = {}) {
+export function retryJob(job, { prompt, replaceTemplate = false } = {}) {
   if (job.status === 'running' || job.status === 'queued') return job;
   if (job.type === 'import') throw new Error('Video nhập từ máy không tạo lại được — nhập file khác nếu cần.');
-  if (typeof prompt === 'string') job.prompt = prompt;
+  if (typeof prompt === 'string') {
+    if (replaceTemplate) {
+      job.template = prompt;
+      job.prompt = '';
+      job.rawPrompt = false;
+      job.meta = { ...(job.meta || {}), qaRevision: (job.meta?.qaRevision || 0) + 1 };
+    } else {
+      job.prompt = prompt;
+    }
+  } else if (replaceTemplate) {
+    job.meta = { ...(job.meta || {}), qaRevision: (job.meta?.qaRevision || 0) + 1 };
+  }
   if (isExternalWaitingJob(job.meta)) {
     job.status = 'waiting_manual';
     job.error = null;
@@ -568,7 +579,10 @@ export function getJobManualInfo(job) {
     });
   }
 
-  const basePrompt = job.attempts?.at(-1)?.finalPrompt || prep.prompt || job.prompt || '';
+  const useCurrentPrompt = job.status === 'waiting_manual' || job.status === 'queued';
+  const basePrompt = useCurrentPrompt
+    ? (prep.prompt || job.prompt || job.attempts?.at(-1)?.finalPrompt || '')
+    : (job.attempts?.at(-1)?.finalPrompt || prep.prompt || job.prompt || '');
   const manualPrompt = job.meta?.videoEngine === 'muse'
     ? museWeb.adaptPromptForMuse(basePrompt, (prep.images || []).length, {
         duration: job.meta?.flowDuration || job.meta?.duration || db.settings.flowDuration || '10s',
@@ -681,11 +695,14 @@ export async function applyManualFileToJob(job, filePath, { note, source = 'manu
   const thumb = outputFile.replace(/\.[^.]+$/, '.jpg');
   await (isImage ? imageThumb(outputFile, thumb) : thumbnail(outputFile, thumb)).catch(() => {});
 
+  const manualSnapshot = (() => {
+    try { return getJobManualInfo(job); } catch { return { manualPrompt: job.prompt || '' }; }
+  })();
   const now = Date.now();
   const attempt = {
     n: attemptN,
     prompt: job.prompt || '',
-    finalPrompt: job.prompt || '',
+    finalPrompt: manualSnapshot.manualPrompt || job.prompt || '',
     engine: source,
     status: 'done',
     startedAt: now,

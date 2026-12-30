@@ -155,7 +155,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const q = new URLSearchParams({
       url: String(msg.tabUrl || ''),
       autoTrack: msg.autoTrack ? '1' : '0',
-      v: '1.3.2',
+      v: '1.3.4',
     });
     callStudio(`/api/muse-helper/tasks?${q.toString()}`).then(sendResponse);
     return true;

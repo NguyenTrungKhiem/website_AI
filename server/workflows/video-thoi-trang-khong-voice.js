@@ -28,6 +28,7 @@ import { describeSetGarments } from '../geminiFashion.js';
 import { findExistingCleanedBackground, saveCleanedBackground } from '../cleanedBackgrounds.js';
 import { getVideoMotion, ensureMotionRawBgAsset, snapshotVideoMotion } from '../videoMotions.js';
 import { compileMotionBeatsToPrompt, detectIntroHoldProduct, deriveMotionOptionProfile, splitMotionIntoParts } from '../videoMotionAnalyzer.js';
+import { shouldPauseForPartReview } from '../videoPartQa.js';
 import { SLOT_ORDER, MODEL_OUTFIT_SLOTS, STYLE_PRESETS, CLEAN_BACKGROUND_PROMPT, validateOutfitItems } from './anh-model-schema.js';
 
 const MAX_OUTFITS = 4;
@@ -1093,6 +1094,18 @@ export default {
       ],
       default: 'flow',
     },
+    {
+      key: 'partReviewMode',
+      label: 'Duyệt phân cảnh trước khi chạy tiếp / ghép',
+      options: [
+        { value: 'muse-all', label: 'Dừng duyệt MỌI phân cảnh khi dùng Muse AI (Mặc định)' },
+        { value: 'muse-part1', label: 'Chỉ dừng duyệt Part 1 khi dùng Muse AI' },
+        { value: 'all', label: 'Dừng duyệt MỌI phân cảnh (Muse AI & Flow)' },
+        { value: 'part1', label: 'Chỉ dừng duyệt Part 1 (Muse AI & Flow)' },
+        { value: 'off', label: 'Tắt (chạy thẳng không dừng)' },
+      ],
+      default: 'muse-all',
+    },
     { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0], showFor: { videoEngine: ['flow'] } },
     { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: false },
     { key: 'autoSplitParts', label: 'Tự tách nhiều đoạn ≤10s cho video dài >10s (vd 16s → 10s + 6s, 30s → 3×10s)', default: true },
@@ -1343,6 +1356,23 @@ export default {
       },
     },
     {
+      id: 'qa_part1',
+      label: 'Duyệt Part 1 (trước khi chạy tiếp / ghép)',
+      hideWhenSkipped: true,
+      when: (run) => shouldPauseForPartReview(run, 1) || Boolean(run.stages?.qa_part1?.forcePauseOnce),
+      async run(ctx) {
+        const j1 = ctx.job('video:part1');
+        if (!j1?.outputPath || !fs.existsSync(j1.outputPath)) return 'waiting';
+        if (ctx.state.approved && ctx.state.approvedFor !== j1.outputPath && ctx.state.pausedFor === j1.outputPath) {
+          ctx.state.approvedFor = j1.outputPath;
+        }
+        if (ctx.state.approvedFor === j1.outputPath) return 'done';
+        ctx.state.pausedFor = j1.outputPath;
+        ctx.state.approved = false;
+        return 'paused';
+      },
+    },
+    {
       id: 'last_frame',
       label: 'Cắt khung hình cuối Part 1',
       when: (run) => !isSingle(run),
@@ -1352,14 +1382,20 @@ export default {
         if (!ctx.state.path || ctx.state.from !== j1.outputPath || !fs.existsSync(ctx.state.path)) {
           const raw = path.join(DIRS.tmp, `novoice-last-${j1.id}-${Date.now()}.png`);
           await extractLastFrame(j1.outputPath, raw);
-          // Khung hình cuối có sẵn dòng mã của trang phục 1 -> xoá dải chữ phía trên, nếu không Flow chép mã cũ sang Part 2
-          const clean = raw.replace(/\.png$/, '-clean.png');
-          try {
-            await removeCaptionBand(raw, clean);
-            ctx.state.path = clean;
-          } catch (e) {
-            console.error('Xoá dải chữ khung hình cuối lỗi, dùng ảnh gốc:', e.message);
+          const capMode = isLibLookRun(ctx.run) ? libCaptionModeOf(ctx.run.options.captionMode) : captionModeOf(ctx.run.options.captionMode);
+          if (capMode === 'none') {
+            // Không in chữ/mã trên màn hình -> giữ nguyên ảnh gốc sắc nét (tránh removeCaptionBand kéo nhòe tóc/đầu)
             ctx.state.path = raw;
+          } else {
+            // Khung hình cuối có sẵn dòng mã của trang phục 1 -> xoá dải chữ phía trên, nếu không Flow chép mã cũ sang Part 2
+            const clean = raw.replace(/\.png$/, '-clean.png');
+            try {
+              await removeCaptionBand(raw, clean);
+              ctx.state.path = clean;
+            } catch (e) {
+              console.error('Xoá dải chữ khung hình cuối lỗi, dùng ảnh gốc:', e.message);
+              ctx.state.path = raw;
+            }
           }
           ctx.state.rawPath = raw;
           ctx.state.cleanTried = true;
@@ -1432,6 +1468,23 @@ export default {
       },
     },
     {
+      id: 'qa_part2',
+      label: 'Duyệt Part 2 (cả điểm nối P1→P2)',
+      hideWhenSkipped: true,
+      when: (run) => !isSingle(run) && (shouldPauseForPartReview(run, 2) || Boolean(run.stages?.qa_part2?.forcePauseOnce)),
+      async run(ctx) {
+        const j2 = ctx.job('video:part2');
+        if (!j2?.outputPath || !fs.existsSync(j2.outputPath)) return 'waiting';
+        if (ctx.state.approved && ctx.state.approvedFor !== j2.outputPath && ctx.state.pausedFor === j2.outputPath) {
+          ctx.state.approvedFor = j2.outputPath;
+        }
+        if (ctx.state.approvedFor === j2.outputPath) return 'done';
+        ctx.state.pausedFor = j2.outputPath;
+        ctx.state.approved = false;
+        return 'paused';
+      },
+    },
+    {
       id: 'last_frame2',
       label: 'Cắt khung hình cuối Part 2',
       hideWhenSkipped: true,
@@ -1442,13 +1495,18 @@ export default {
         if (!ctx.state.path || ctx.state.from !== j2.outputPath || !fs.existsSync(ctx.state.path)) {
           const raw = path.join(DIRS.tmp, `novoice-last2-${j2.id}-${Date.now()}.png`);
           await extractLastFrame(j2.outputPath, raw);
-          const clean = raw.replace(/\.png$/, '-clean.png');
-          try {
-            await removeCaptionBand(raw, clean);
-            ctx.state.path = clean;
-          } catch (e) {
-            console.error('Xoá dải chữ khung hình cuối Part 2 lỗi, dùng ảnh gốc:', e.message);
+          const capMode = isLibLookRun(ctx.run) ? libCaptionModeOf(ctx.run.options.captionMode) : captionModeOf(ctx.run.options.captionMode);
+          if (capMode === 'none') {
             ctx.state.path = raw;
+          } else {
+            const clean = raw.replace(/\.png$/, '-clean.png');
+            try {
+              await removeCaptionBand(raw, clean);
+              ctx.state.path = clean;
+            } catch (e) {
+              console.error('Xoá dải chữ khung hình cuối Part 2 lỗi, dùng ảnh gốc:', e.message);
+              ctx.state.path = raw;
+            }
           }
           ctx.state.rawPath = raw;
           ctx.state.cleanTried = true;
@@ -1496,6 +1554,23 @@ export default {
         if (job.status === 'failed') throw ctx.jobError(job);
         if (job.status !== 'done') return 'waiting';
         return 'done';
+      },
+    },
+    {
+      id: 'qa_part3',
+      label: 'Duyệt Part 3 (cả điểm nối P2→P3)',
+      hideWhenSkipped: true,
+      when: (run) => isLibLookRun(run) && libPartCount(run) >= 3 && (shouldPauseForPartReview(run, 3) || Boolean(run.stages?.qa_part3?.forcePauseOnce)),
+      async run(ctx) {
+        const j3 = ctx.job('video:part3');
+        if (!j3?.outputPath || !fs.existsSync(j3.outputPath)) return 'waiting';
+        if (ctx.state.approved && ctx.state.approvedFor !== j3.outputPath && ctx.state.pausedFor === j3.outputPath) {
+          ctx.state.approvedFor = j3.outputPath;
+        }
+        if (ctx.state.approvedFor === j3.outputPath) return 'done';
+        ctx.state.pausedFor = j3.outputPath;
+        ctx.state.approved = false;
+        return 'paused';
       },
     },
     {
@@ -1699,12 +1774,35 @@ export default {
     const partCount = isLibLookRun(run) ? libPartCount(run) : (single ? 1 : 2);
     const j1 = jobOf('video:part1');
     const j2 = jobOf('video:part2');
+    const resetQaKeepMeta = (qaId) => {
+      const prev = run.stages[qaId];
+      if (!prev) return;
+      run.stages[qaId] = {
+        status: 'pending',
+        history: prev.history || [],
+        ...(prev.forcePauseOnce ? { forcePauseOnce: true } : {}),
+      };
+      changed = true;
+    };
+    const qa1 = run.stages.qa_part1;
+    if (j1?.outputPath && qa1 && ((qa1.approvedFor && qa1.approvedFor !== j1.outputPath) || (qa1.pausedFor && qa1.pausedFor !== j1.outputPath))) {
+      resetQaKeepMeta('qa_part1');
+      if (run.status === 'paused' && run.stage === 'qa_part1') run.status = 'running';
+    }
     if (partCount >= 2) {
+      const qa2 = run.stages.qa_part2;
+      if (j2?.outputPath && qa2 && ((qa2.approvedFor && qa2.approvedFor !== j2.outputPath) || (qa2.pausedFor && qa2.pausedFor !== j2.outputPath))) {
+        resetQaKeepMeta('qa_part2');
+        if (run.status === 'paused' && run.stage === 'qa_part2') run.status = 'running';
+      }
       const lf = run.stages.last_frame;
       if (j1?.outputPath && lf?.from && lf.from !== j1.outputPath) {
-        for (const id of ['last_frame', 'part2', 'last_frame2', 'part3']) {
+        for (const id of ['qa_part1', 'last_frame', 'part2', 'qa_part2', 'last_frame2', 'part3', 'qa_part3']) {
           const st = run.stages[id];
-          if (st && st.status !== 'pending' && st.status !== 'skipped') { st.status = 'pending'; changed = true; }
+          if (st && st.status !== 'pending' && st.status !== 'skipped') {
+            if (id.startsWith('qa_')) resetQaKeepMeta(id);
+            else { st.status = 'pending'; changed = true; }
+          }
         }
         const ms = run.stages.merge;
         if (ms && ms.status !== 'skipped' && (ms.status !== 'pending' || ms.mergeId)) { run.stages.merge = { status: 'pending' }; changed = true; }
@@ -1712,14 +1810,23 @@ export default {
         if (jobsMap['video:part3']) { delete jobsMap['video:part3']; changed = true; }
         return changed;
       }
-      upgradeOldFrame(lf, j2);
+      upgradeOldFrame(lf, j2, run);
     }
     if (partCount >= 3) {
+      const j3 = jobOf('video:part3');
+      const qa3 = run.stages.qa_part3;
+      if (j3?.outputPath && qa3 && ((qa3.approvedFor && qa3.approvedFor !== j3.outputPath) || (qa3.pausedFor && qa3.pausedFor !== j3.outputPath))) {
+        resetQaKeepMeta('qa_part3');
+        if (run.status === 'paused' && run.stage === 'qa_part3') run.status = 'running';
+      }
       const lf2 = run.stages.last_frame2;
       if (j2?.outputPath && lf2?.from && lf2.from !== j2.outputPath) {
-        for (const id of ['last_frame2', 'part3']) {
+        for (const id of ['qa_part2', 'last_frame2', 'part3', 'qa_part3']) {
           const st = run.stages[id];
-          if (st && st.status !== 'pending' && st.status !== 'skipped') { st.status = 'pending'; changed = true; }
+          if (st && st.status !== 'pending' && st.status !== 'skipped') {
+            if (id.startsWith('qa_')) resetQaKeepMeta(id);
+            else { st.status = 'pending'; changed = true; }
+          }
         }
         const ms = run.stages.merge;
         if (ms && ms.status !== 'skipped' && (ms.status !== 'pending' || ms.mergeId)) { run.stages.merge = { status: 'pending' }; changed = true; }
@@ -1742,8 +1849,15 @@ export default {
 
 // Lần chạy cũ (trước khi có bước xoá dải mã): khung hình cuối còn dòng mã của trang phục 1. Làm sạch đúng 1 lần ở nền rồi đổi
 // ảnh đầu vào của job Part 2 sang khung sạch, để lần "Thử lại" sau dùng khung sạch. KHÔNG đặt lại bước nào, KHÔNG tạo job.
-function upgradeOldFrame(lf, j2) {
+function upgradeOldFrame(lf, j2, run = null) {
   if (!lf?.path || lf.cleanTried || /-clean\.png$/.test(lf.path) || !fs.existsSync(lf.path)) return;
+  if (run) {
+    const capMode = isLibLookRun(run) ? libCaptionModeOf(run.options?.captionMode) : captionModeOf(run.options?.captionMode);
+    if (capMode === 'none') {
+      lf.cleanTried = true;
+      return;
+    }
+  }
   lf.cleanTried = true;
   const raw = lf.path;
   const clean = raw.replace(/\.png$/, '-clean.png');

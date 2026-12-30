@@ -1317,6 +1317,164 @@ function ClipTable({ run: r, jobs, refresh }) {
   );
 }
 
+function PartQaPanel({ run: r, partKey, qa, job, totalScenes = 1, refresh }) {
+  const { busy, error, run } = useAction();
+  const [userNote, setUserNote] = useState(qa?.userNote || '');
+  const [msg, setMsg] = useState('');
+  const [zoomUrl, setZoomUrl] = useState(null);
+  const [showHist, setShowHist] = useState(false);
+
+  const isMalePart = partKey.startsWith('scene');
+  const partIdx = Number(partKey.replace(/\D+/g, '')) || 1;
+  const isLastPart = partIdx >= totalScenes;
+  const nextLabel = isLastPart ? 'Ghép video cuối' : (isMalePart ? `Phân cảnh ${partIdx + 1}` : `Part ${partIdx + 1}`);
+  const prevLabel = partIdx > 1 ? (isMalePart ? `Phân cảnh ${partIdx - 1}` : `Part ${partIdx - 1}`) : null;
+  const cmd = `/qv ${r.id} ${partKey}`;
+
+  const isPausedHere = r.status === 'paused' && r.stage === `qa_${partKey}`;
+  const isWaitingRetry = r.status === 'running' && job?.status !== 'done' && qa?.status === 'pending' && (qa?.history?.length || 0) > 0;
+  const canRequestQa = Boolean(job?.status === 'done' || isPausedHere);
+
+  if (!canRequestQa && !qa?.requestedByUser && !qa?.history?.length && !isWaitingRetry) return null;
+
+  const approve = () =>
+    run(async () => {
+      await api.approvePartQa(r.id, partKey, { note: `Duyệt tay — tiếp tục ${nextLabel}` });
+      setMsg(`✅ Đã duyệt! Đang chạy tiếp ${nextLabel}.`);
+      await refresh();
+    });
+
+  const askAntigravity = () =>
+    run(async () => {
+      const res = await api.requestPartQa(r.id, partKey, { userNote: userNote.trim() });
+      const copiedCmd = res.command || cmd;
+      try { await navigator.clipboard?.writeText(copiedCmd); } catch {}
+      setMsg(
+        res.seam?.seamCompareUrl
+          ? `✓ Đã cắt Contact Sheet + 🔗 ảnh so sánh điểm nối & copy "${copiedCmd}" — dán vào chat Antigravity!`
+          : `✓ Đã cắt Contact Sheet & copy "${copiedCmd}" — dán vào chat Antigravity!`
+      );
+      await refresh();
+    });
+
+  const copyCmd = async () => {
+    try { await navigator.clipboard?.writeText(cmd); } catch {}
+    setMsg(`📋 Đã copy "${cmd}" — dán vào chat Antigravity.`);
+  };
+
+  const placeholder = prevLabel
+    ? `Ghi chú lỗi hoặc lỗi điểm nối ${prevLabel}→${partIdx} (vd: 0:00 bị zoom cắt đầu, mất ví…)`
+    : `Ghi chú lỗi nếu chưa ổn (tuỳ chọn, vd: 0:02 hai tay sau lưng kẹp sai, lệch màu áo…)`;
+
+  return (
+    <div
+      className="stack"
+      style={{
+        gap: 8,
+        padding: '10px 12px',
+        borderRadius: 10,
+        background: isPausedHere
+          ? (qa?.requestedByUser ? 'rgba(56, 189, 248, 0.12)' : 'rgba(245, 158, 11, 0.10)')
+          : qa?.requestedByUser
+            ? 'rgba(56, 189, 248, 0.12)'
+            : 'rgba(15, 23, 42, 0.45)',
+        border: isPausedHere
+          ? (qa?.requestedByUser ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid rgba(245, 158, 11, 0.45)')
+          : qa?.requestedByUser
+            ? '1px solid rgba(56, 189, 248, 0.45)'
+            : '1px solid var(--line)',
+      }}
+    >
+      <div className="row between" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <small>
+          {qa?.requestedByUser && <b>🔍 Đã yêu cầu Antigravity kiểm tra — dán <code>{cmd}</code> vào chat</b>}
+          {!qa?.requestedByUser && isPausedHere && <b>⏸ Dừng chờ bạn duyệt trước khi {isLastPart ? 'ghép video cuối' : `chạy ${nextLabel}`}</b>}
+          {!qa?.requestedByUser && !isPausedHere && isWaitingRetry && <b>🔄 Đang chạy lại trên Muse AI / Flow theo bản sửa của Antigravity…</b>}
+          {!qa?.requestedByUser && !isPausedHere && !isWaitingRetry && <b>🔍 Kiểm tra chất lượng{prevLabel ? ` & điểm nối ${prevLabel}→${partIdx}` : ''}</b>}
+        </small>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          {qa?.seamCompareUrl && (
+            <button type="button" className="small-btn" onClick={() => setZoomUrl({ url: qa.seamCompareUrl, name: `So sánh điểm nối ${prevLabel || 'trước'} → ${partKey}` })}>
+              🔗 Soi điểm nối
+            </button>
+          )}
+          {(qa?.sheetUrls || []).map((u, idx) => (
+            <button key={u} type="button" className="small-btn" onClick={() => setZoomUrl({ url: u, name: `Contact Sheet #${idx + 1} (${partKey})` })}>
+              🖼️ Soi Sheet #{idx + 1}
+            </button>
+          ))}
+          {qa?.lastFrameUrl && (
+            <button type="button" className="small-btn" onClick={() => setZoomUrl({ url: qa.lastFrameUrl, name: `Khung hình cuối (${partKey})` })}>
+              🎯 Khung cuối
+            </button>
+          )}
+        </div>
+      </div>
+
+      {canRequestQa && (
+        <div className="stack" style={{ gap: 6 }}>
+          <input
+            type="text"
+            value={userNote}
+            onChange={(e) => setUserNote(e.target.value)}
+            placeholder={placeholder}
+            disabled={busy}
+          />
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {isPausedHere && (
+              <button
+                type="button"
+                className="primary"
+                style={{ background: '#16a34a', borderColor: '#16a34a' }}
+                disabled={busy}
+                onClick={approve}
+              >
+                ✅ Ổn rồi — {isLastPart ? 'Ghép video cuối' : `Chạy tiếp ${nextLabel}`}
+              </button>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={askAntigravity}
+            >
+              🔍 Nhờ Antigravity kiểm tra &amp; sửa chạy lại
+            </button>
+            {qa?.requestedByUser && (
+              <button type="button" className="small-btn" onClick={copyCmd}>
+                📋 Copy {cmd}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {qa?.history?.length > 0 && (
+        <div className="stack" style={{ gap: 4 }}>
+          <a className="small" onClick={() => setShowHist(!showHist)}>
+            {showHist ? '▾' : '▸'} Lịch sử kiểm tra &amp; sửa prompt ({qa.history.length} lượt)
+          </a>
+          {showHist && (
+            <div className="stack" style={{ gap: 4, paddingLeft: 8, borderLeft: '2px solid var(--line)' }}>
+              {qa.history.slice().reverse().map((h) => (
+                <small key={h.id || h.createdAt} className="muted">
+                  <b>{h.action === 'approve' ? '✅ Duyệt' : '🔧 Sửa & chạy lại'} (v{h.attemptN} · {h.reviewer || 'AI'}):</b>{' '}
+                  {h.diagnosisVi || h.userNote || '(không ghi chú)'}
+                  {h.issues?.length > 0 && <> · [{h.issues.join(' ; ')}]</>}
+                </small>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {msg && <small className="ok">{msg}</small>}
+      {error && <small className="err">{error}</small>}
+      {zoomUrl && <ImageZoom url={zoomUrl.url} name={zoomUrl.name} downloadUrl={zoomUrl.url} onClose={() => setZoomUrl(null)} />}
+    </div>
+  );
+}
+
 // Từng phân cảnh của quy trình tạo video từ ảnh (run.scenes): mỗi phân cảnh 1 thẻ video thu gọn. Thử lại -> thêm lần tạo
 // 1, 2, 3… trên CÙNG thẻ; bấm số để chốt bản tốt nhất (server tự làm lại bước phía sau / ghép lại).
 function SceneTable({ run: r, jobs, refresh }) {
@@ -1330,10 +1488,15 @@ function SceneTable({ run: r, jobs, refresh }) {
           {r.scenes.map((s) => {
             const job = byId[s.job.id];
             const made = job ? job.attempts.filter((a) => a.outputPath).length : 0;
+            const partKey = s.key.includes(':') ? s.key.split(':')[1] : s.key;
+            const qa = r.partQa?.[`qa_${partKey}`] || null;
             return (
               <div key={s.key} className="stack scene-cell">
                 <b className="small">{s.label}{made > 1 ? ` · ${made} bản` : ''}</b>
                 {job ? <JobCard compact job={job} refresh={refresh} /> : <span className="muted">–</span>}
+                {job && (job.status === 'done' || qa) && (
+                  <PartQaPanel run={r} partKey={partKey} qa={qa} job={job} totalScenes={r.scenes.length} refresh={refresh} />
+                )}
                 {s.note && <small className="muted">{s.note}</small>}
               </div>
             );
@@ -2897,8 +3060,16 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
 
       <div className="row" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         {r.status === 'paused' && (
-          <button className="primary" disabled={busy} onClick={() => act(() => api.resumeRun(r.id))}>
-            {r.resumeLabel || (pausedBeforeMotion ? '▶ Tiếp tục: tạo video' : '▶ Tiếp tục: thay bối cảnh')}
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => act(() => (String(r.stage || '').startsWith('qa_')
+              ? api.approvePartQa(r.id, String(r.stage).slice(3), { note: 'Duyệt tay — chạy tiếp phân cảnh sau' })
+              : api.resumeRun(r.id)))}
+          >
+            {String(r.stage || '').startsWith('qa_')
+              ? '✅ Duyệt & chạy tiếp phân cảnh sau'
+              : (r.resumeLabel || (pausedBeforeMotion ? '▶ Tiếp tục: tạo video' : '▶ Tiếp tục: thay bối cảnh'))}
           </button>
         )}
         {r.status === 'failed' && <button className="primary" disabled={busy} onClick={() => act(() => api.resumeRun(r.id))}>▶ Tiếp tục</button>}

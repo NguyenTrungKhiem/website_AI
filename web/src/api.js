@@ -263,4 +263,12 @@ export const api = {
     fd.append('file', file);
     return req('POST', `/api/jobs/${id}/manual-result`, fd);
   },
+
+  // Duyệt & QA từng phân cảnh (Antigravity /qv + Duyệt tay trước khi chạy Part 2)
+  qaPending: () => req('GET', '/api/qa/pending'),
+  requestPartQa: (runId, partKey, body = {}) => req('POST', `/api/runs/${runId}/qa/${partKey}/request`, body),
+  inspectPartQa: (runId, partKey, { step = 0.5, force = false } = {}) =>
+    req('GET', `/api/runs/${runId}/qa/${partKey}/inspect?step=${step}${force ? '&force=1' : ''}`),
+  retryPartQa: (runId, partKey, body = {}) => req('POST', `/api/runs/${runId}/qa/${partKey}/retry`, body),
+  approvePartQa: (runId, partKey, body = {}) => req('POST', `/api/runs/${runId}/qa/${partKey}/approve`, body),
 };

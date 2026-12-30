@@ -719,6 +719,43 @@ export function viewRun(run) {
     })(),
     reviewNote: wf?.reviewNote || null, // câu nhắc khi lần chạy dừng chờ duyệt
     resumeLabel: wf?.resumeLabel || null, // chữ trên nút Tiếp tục khi đang dừng chờ duyệt
+    partQa: Object.fromEntries(
+      Object.entries(run.stages || {})
+        .filter(([k, st]) => k.startsWith('qa_') && st && typeof st === 'object')
+        .map(([k, st]) => {
+          const stamp = st.updatedAt || st.requestedAt || 0;
+          const bustQa = (p) => {
+            const u = mediaUrl(p);
+            return u ? (stamp ? `${u}?v=${stamp}` : u) : null;
+          };
+          return [k, {
+            partKey: k.slice(3),
+            status: st.status || 'pending',
+            pausedFor: st.pausedFor || null,
+            approvedFor: st.approvedFor || null,
+            requestedByUser: !!st.requestedByUser,
+            requestedAt: st.requestedAt || null,
+            userNote: st.userNote || '',
+            attemptN: st.attemptN || null,
+            sheetUrls: (st.sheetPaths || []).map(bustQa).filter(Boolean),
+            lastFrameUrl: bustQa(st.lastFramePath),
+            seamCompareUrl: bustQa(st.seamComparePath),
+            prevEndFrameUrl: bustQa(st.prevEndFramePath),
+            currStartFrameUrl: bustQa(st.currStartFramePath),
+            note: st.note || null,
+            history: (Array.isArray(st.history) ? st.history : []).map((h) => ({
+              id: h.id,
+              attemptN: h.attemptN,
+              action: h.action,
+              userNote: h.userNote || '',
+              diagnosisVi: h.diagnosisVi || '',
+              issues: h.issues || [],
+              reviewer: h.reviewer || '',
+              createdAt: h.createdAt || 0,
+            })),
+          }];
+        })
+    ),
     frameUrl: mediaUrl(run.stages.frame?.path),
     backgroundUrl: bgAsset ? mediaUrl(bgAsset.path) : null,
     background: brief(byKey('background:cgpt:0')) || brief(byKey('background:bg')) || brief(byKey('background:bg:0')) || null, // job sinh ảnh bối cảnh (ưu tiên fallback ChatGPT nếu có)

@@ -91,6 +91,13 @@ import { isCleanedBackgroundFilename, isCleanedBackgroundAsset, uniqueCleanedBgU
 import { fbBrowserStatus, showFbBrowser, closeFbBrowser } from './facebookPostScraper.js';
 import { listFbConcepts, importFbConcepts, updateFbConcept, reanalyzeFbConcept, deleteFbConcept, prepareManualConceptAnalysis, applyManualConceptAnalysis } from './facebookConcepts.js';
 import { buildBikiniAnalysisPrompt } from './workflows/bikini-prompts.js';
+import {
+  buildPartQaBundle,
+  requestPartQaReview,
+  applyPartQaRetry,
+  approvePartQa,
+  listPendingPartQa,
+} from './videoPartQa.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -1435,9 +1442,24 @@ app.get('/api/muse-helper/tasks', extCors, wrap(async (req, res) => {
   };
   const baseUrl = `http://127.0.0.1:${PORT}`;
   const tasks = db.jobs
-    .filter((j) => j.status === 'waiting_manual' && j.meta?.videoEngine === 'muse')
+    .filter((j) => {
+      if (j.status !== 'waiting_manual' || j.meta?.videoEngine !== 'muse') return false;
+      if (j.runId) {
+        const r = db.runs.find((x) => x.id === j.runId);
+        if (!r || r.status === 'cancelled' || r.status === 'done') return false;
+        const activeIds = Object.values(r.stages?._jobs || {});
+        if (activeIds.length > 0 && !activeIds.includes(j.id)) return false;
+      }
+      return true;
+    })
     .slice()
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    .sort((a, b) => {
+      const aQa = (a.meta?.qaRevision || 0) > 0 ? 1 : 0;
+      const bQa = (b.meta?.qaRevision || 0) > 0 ? 1 : 0;
+      if (aQa !== bQa) return bQa - aQa;
+      if (aQa) return (b.meta?.qaUpdatedAt || 0) - (a.meta?.qaUpdatedAt || 0);
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    })
     .map((j) => {
       const info = getJobManualInfo(j);
       const imageFiles = info.inputFiles.filter((f) => f.kind === 'image');
@@ -1449,6 +1471,8 @@ app.get('/api/muse-helper/tasks', extCors, wrap(async (req, res) => {
         prompt: info.manualPrompt,
         duration: j.meta?.flowDuration || j.meta?.duration || db.settings.flowDuration || '10s',
         aspectRatio: j.meta?.aspectRatio || db.settings.aspectRatio || '9:16',
+        attemptCount: (j.attempts || []).length,
+        qaRevision: j.meta?.qaRevision || 0,
         createdAt: j.createdAt || 0,
         files: imageFiles.map((f, idx) => ({
           index: idx + 1,
@@ -1552,6 +1576,42 @@ app.post('/api/muse-helper/dom-snapshot', extCors, wrap(async (req, res) => {
   const payload = { savedAt: new Date().toISOString(), ...(req.body || {}) };
   fs.writeFileSync(snapshotPath, JSON.stringify(payload, null, 2), 'utf8');
   res.json({ ok: true, path: snapshotPath });
+}));
+
+// ---------- Duyệt & QA từng phân cảnh (Antigravity /qv + Duyệt tay trước khi chạy Part 2) ----------
+app.get('/api/qa/pending', wrap(async (_req, res) => {
+  res.json({ ok: true, items: listPendingPartQa() });
+}));
+
+app.post('/api/runs/:id/qa/:partKey/request', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const out = await requestPartQaReview(run, req.params.partKey, {
+    userNote: req.body?.userNote || '',
+    stepSec: Number(req.body?.stepSec) || 0.5,
+  });
+  res.json({ ...out, run: viewRun(run) });
+}));
+
+app.get('/api/runs/:id/qa/:partKey/inspect', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const out = await buildPartQaBundle(run, req.params.partKey, {
+    stepSec: Number(req.query?.step) || 0.5,
+    force: req.query?.force === '1',
+  });
+  res.json(out);
+}));
+
+app.post('/api/runs/:id/qa/:partKey/retry', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const out = await applyPartQaRetry(run, req.params.partKey, req.body || {});
+  const job = db.jobs.find((j) => j.id === out.jobId);
+  res.json({ ...out, run: viewRun(run), job: job ? viewJob(job) : null });
+}));
+
+app.post('/api/runs/:id/qa/:partKey/approve', wrap(async (req, res) => {
+  const run = findRun(req.params.id);
+  const out = await approvePartQa(run, req.params.partKey, req.body || {});
+  res.json({ ...out, run: viewRun(run) });
 }));
 
 app.options('/api/chatgpt-helper/video-motions/:id/result', extCors);

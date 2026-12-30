@@ -1,4 +1,4 @@
-// Video Studio – Muse AI Helper (v1.3.2)
+// Video Studio – Muse AI Helper (v1.3.4)
 // Chạy trực tiếp bên trong tab https://muse.ai/ cá nhân của bạn (đã bật VPN Mỹ & đăng nhập sẵn).
 // KHÔNG BAO GIỜ mở cửa sổ hay tab mới.
 (() => {
@@ -450,12 +450,17 @@
     state.busy = 'auto';
     render();
     try {
+      const isRetry = (task.attemptCount || 0) > 0 || (task.qaRevision || 0) > 0;
+      const nextNum = (task.attemptCount || 0) + 1;
       const beforeSet = new Set(collectVideoCandidates(task).valid.map((c) => c.src));
+      if (isRetry) {
+        setStatus(`🔄 Chạy lại lần ${nextNum} (QA sửa prompt) cho "${task.label}"…`);
+      }
       await fillTask(task, { autoSubmit: true });
       const newVideo = await waitForNewVideo(beforeSet, task);
       await uploadVideoToStudio(task.id, newVideo.src, task.label);
       state.submittedFingerprints.add(newVideo.fingerprint);
-      setStatus(`✅ Đã gửi video xong cho "${task.label}"!`);
+      setStatus(`✅ Đã gửi video ${isRetry ? `v${nextNum} ` : ''}xong cho "${task.label}"!`);
       await sleep(1800);
       await pollTasks({ skipAuto: true });
     } catch (e) {
@@ -708,7 +713,10 @@
       for (const t of state.tasks) {
         const opt = document.createElement('option');
         opt.value = t.id;
-        opt.textContent = `${t.label} · ${t.duration || '10s'} · ${t.files?.length || 0} ảnh`;
+        const isRetry = (t.attemptCount || 0) > 0 || (t.qaRevision || 0) > 0;
+        const retryTag = isRetry ? `🔄 Lần ${(t.attemptCount || 0) + 1} (QA sửa) · ` : '';
+        const runTag = t.runId ? `[#${String(t.runId).slice(0, 6)}] ` : '';
+        opt.textContent = `${retryTag}${runTag}${t.label} · ${t.duration || '10s'} · ${t.files?.length || 0} ảnh`;
         sel.appendChild(opt);
       }
       sel.value = state.tasks.some((t) => t.id === state.selectedId)

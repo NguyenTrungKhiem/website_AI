@@ -37,6 +37,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { extractLastFrame, removeCaptionBand } from '../ffmpeg.js';
 import { DIRS, db, save, newId } from '../db.js';
+import { shouldPauseForPartReview } from '../videoPartQa.js';
 import { codeOfAsset, assignCode } from '../productCodes.js';
 import { captionModeOf, libCaptionModeOf, formatCaptionLine, cleanCaptionText, NO_TEXT_RULE } from '../caption.js';
 import { callGeminiWithFallback } from '../geminiFashion.js';
@@ -962,13 +963,20 @@ const frameStage = (k) => ({
     if (!ctx.state.path || ctx.state.from !== j.outputPath || !fs.existsSync(ctx.state.path)) {
       const raw = path.join(DIRS.tmp, `nam-last-${j.id}-${Date.now()}.png`);
       await extractLastFrame(j.outputPath, raw);
-      const clean = raw.replace(/\.png$/, '-clean.png');
-      try {
-        await removeCaptionBand(raw, clean);
-        ctx.state.path = clean;
-      } catch (e) {
-        console.error('Xoá dải chữ khung hình cuối lỗi, dùng ảnh gốc:', e.message);
+      const isLib = typeof ctx.run?.options?.motion === 'string' && ctx.run.options.motion.startsWith('lib:');
+      const capMode = isLib ? libCaptionModeOf(ctx.run.options?.captionMode) : captionModeOf(ctx.run.options?.captionMode);
+      if (capMode === 'none') {
+        // Không in chữ/mã -> giữ nguyên khung gốc sắc nét (tránh kéo nhòe tóc/đầu)
         ctx.state.path = raw;
+      } else {
+        const clean = raw.replace(/\.png$/, '-clean.png');
+        try {
+          await removeCaptionBand(raw, clean);
+          ctx.state.path = clean;
+        } catch (e) {
+          console.error('Xoá dải chữ khung hình cuối lỗi, dùng ảnh gốc:', e.message);
+          ctx.state.path = raw;
+        }
       }
       ctx.state.rawPath = raw;
       ctx.state.from = j.outputPath;
@@ -1105,6 +1113,18 @@ export default {
         { value: 'muse', label: 'Muse AI (Tracking tab Chrome cá nhân có VPN Mỹ)' },
       ],
       default: 'flow',
+    },
+    {
+      key: 'partReviewMode',
+      label: 'Duyệt phân cảnh trước khi chạy tiếp / ghép',
+      options: [
+        { value: 'muse-all', label: 'Dừng duyệt MỌI phân cảnh khi dùng Muse AI (Mặc định)' },
+        { value: 'muse-part1', label: 'Chỉ dừng duyệt Part 1 khi dùng Muse AI' },
+        { value: 'all', label: 'Dừng duyệt MỌI phân cảnh (Muse AI & Flow)' },
+        { value: 'part1', label: 'Chỉ dừng duyệt Part 1 (Muse AI & Flow)' },
+        { value: 'off', label: 'Tắt (chạy thẳng không dừng)' },
+      ],
+      default: 'muse-all',
     },
     { key: 'flowModel', label: 'Mô hình Flow', options: FASHION_MODELS.map((m) => ({ value: m, label: m })), default: FASHION_MODELS[0], showFor: { videoEngine: ['flow'] } },
     { key: 'useMotionBackground', label: 'Dùng bối cảnh tách từ video mẫu (tự xóa người 0 credit + cache)', default: true },
@@ -1312,10 +1332,61 @@ export default {
       },
     },
     sceneStage(1),
+    {
+      id: 'qa_scene1',
+      label: 'Duyệt Phân cảnh 1 (trước khi chạy tiếp / ghép)',
+      hideWhenSkipped: true,
+      when: (run) => shouldPauseForPartReview(run, 1) || Boolean(run.stages?.qa_scene1?.forcePauseOnce),
+      async run(ctx) {
+        const j1 = ctx.job('video:scene1');
+        if (!j1?.outputPath || !fs.existsSync(j1.outputPath)) return 'waiting';
+        if (ctx.state.approved && ctx.state.approvedFor !== j1.outputPath && ctx.state.pausedFor === j1.outputPath) {
+          ctx.state.approvedFor = j1.outputPath;
+        }
+        if (ctx.state.approvedFor === j1.outputPath) return 'done';
+        ctx.state.pausedFor = j1.outputPath;
+        ctx.state.approved = false;
+        return 'paused';
+      },
+    },
     frameStage(1),
     sceneStage(2),
+    {
+      id: 'qa_scene2',
+      label: 'Duyệt Phân cảnh 2 (cả điểm nối SC1→SC2)',
+      hideWhenSkipped: true,
+      when: (run) => sceneCount(run) >= 2 && (shouldPauseForPartReview(run, 2) || Boolean(run.stages?.qa_scene2?.forcePauseOnce)),
+      async run(ctx) {
+        const j2 = ctx.job('video:scene2');
+        if (!j2?.outputPath || !fs.existsSync(j2.outputPath)) return 'waiting';
+        if (ctx.state.approved && ctx.state.approvedFor !== j2.outputPath && ctx.state.pausedFor === j2.outputPath) {
+          ctx.state.approvedFor = j2.outputPath;
+        }
+        if (ctx.state.approvedFor === j2.outputPath) return 'done';
+        ctx.state.pausedFor = j2.outputPath;
+        ctx.state.approved = false;
+        return 'paused';
+      },
+    },
     frameStage(2),
     sceneStage(3),
+    {
+      id: 'qa_scene3',
+      label: 'Duyệt Phân cảnh 3 (cả điểm nối SC2→SC3)',
+      hideWhenSkipped: true,
+      when: (run) => sceneCount(run) >= 3 && (shouldPauseForPartReview(run, 3) || Boolean(run.stages?.qa_scene3?.forcePauseOnce)),
+      async run(ctx) {
+        const j3 = ctx.job('video:scene3');
+        if (!j3?.outputPath || !fs.existsSync(j3.outputPath)) return 'waiting';
+        if (ctx.state.approved && ctx.state.approvedFor !== j3.outputPath && ctx.state.pausedFor === j3.outputPath) {
+          ctx.state.approvedFor = j3.outputPath;
+        }
+        if (ctx.state.approvedFor === j3.outputPath) return 'done';
+        ctx.state.pausedFor = j3.outputPath;
+        ctx.state.approved = false;
+        return 'paused';
+      },
+    },
     {
       id: 'merge',
       label: 'Ghép phân cảnh & xoá logo',
@@ -1496,13 +1567,32 @@ export default {
       }
     }
 
-    for (let k = 1; k < n; k++) {
-      const fr = run.stages[`frame${k}`];
+    const resetQaKeepMeta = (qaId) => {
+      const prev = run.stages[qaId];
+      if (!prev) return;
+      run.stages[qaId] = {
+        status: 'pending',
+        history: prev.history || [],
+        ...(prev.forcePauseOnce ? { forcePauseOnce: true } : {}),
+      };
+      changed = true;
+    };
+    for (let k = 1; k <= n; k++) {
+      const qaId = `qa_scene${k}`;
+      const qa = run.stages[qaId];
       const jk = jobOf(`video:scene${k}`);
-      if (jk?.outputPath && fr?.from && fr.from !== jk.outputPath) {
-        redo(`frame${k}`);
-        redoScenes(k + 1);
-        return changed;
+      if (jk?.outputPath && qa && ((qa.approvedFor && qa.approvedFor !== jk.outputPath) || (qa.pausedFor && qa.pausedFor !== jk.outputPath))) {
+        resetQaKeepMeta(qaId);
+        if (run.status === 'paused' && run.stage === qaId) run.status = 'running';
+      }
+      if (k < n) {
+        const fr = run.stages[`frame${k}`];
+        if (jk?.outputPath && fr?.from && fr.from !== jk.outputPath) {
+          resetQaKeepMeta(qaId);
+          redo(`frame${k}`);
+          redoScenes(k + 1);
+          return changed;
+        }
       }
     }
     const ms = run.stages.merge;
