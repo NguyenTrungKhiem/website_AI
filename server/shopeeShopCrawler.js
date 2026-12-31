@@ -231,8 +231,17 @@ export function parseShopIdentifier(urlStr) {
   }
 }
 
-const VALID_SHOP_WORKFLOWS = new Set(['anh-model', 'anh-model-nam', 'fb-concept-nu', 'fb-concept-nam', 'bikini-concept']);
+const VALID_SHOP_WORKFLOWS = new Set([
+  'anh-model',
+  'anh-model-nam',
+  'fb-concept-nu',
+  'fb-concept-nam',
+  'bikini-concept',
+  'video-thoi-trang-khong-voice',
+  'video-thoi-trang-khong-voice-nam',
+]);
 const isFbConceptWorkflow = (wfId) => wfId === 'fb-concept-nu' || wfId === 'fb-concept-nam' || wfId === 'bikini-concept';
+const skipsRotatedBackgrounds = (wfId) => isFbConceptWorkflow(wfId) || wfId === 'video-thoi-trang-khong-voice' || wfId === 'video-thoi-trang-khong-voice-nam';
 
 function resolveTargetWorkflowId(reqWorkflowId, resolvedGender, fallbackWorkflowId = '') {
   const cand = VALID_SHOP_WORKFLOWS.has(reqWorkflowId)
@@ -241,6 +250,9 @@ function resolveTargetWorkflowId(reqWorkflowId, resolvedGender, fallbackWorkflow
       ? fallbackWorkflowId
       : '';
   if (cand === 'bikini-concept') return 'bikini-concept';
+  if (cand === 'video-thoi-trang-khong-voice' || cand === 'video-thoi-trang-khong-voice-nam') {
+    return resolvedGender === 'male' ? 'video-thoi-trang-khong-voice-nam' : 'video-thoi-trang-khong-voice';
+  }
   if (cand && cand.startsWith('fb-concept')) {
     return resolvedGender === 'male' ? 'fb-concept-nam' : 'fb-concept-nu';
   }
@@ -602,7 +614,7 @@ function persistShopBatch({
   source = 'playwright',
 }) {
   const kol = resolveDefaultKol(gender);
-  const bgPlan = isFbConceptWorkflow(workflowId)
+  const bgPlan = skipsRotatedBackgrounds(workflowId)
     ? { ids: [], total: 0, startNumber: 0, endNumber: 0 }
     : pickNextBackgrounds(workflowId, items.length, { commit: false });
 
@@ -1005,7 +1017,7 @@ export function createShopBatchFromItems({
     );
 
     const activeCount = (targetBatch.items || []).filter((it) => it.status !== 'skipped').length;
-    const bgPlan = isFbConceptWorkflow(targetBatch.workflowId)
+    const bgPlan = skipsRotatedBackgrounds(targetBatch.workflowId)
       ? { ids: [], total: 0, startNumber: 0, endNumber: 0 }
       : pickNextBackgrounds(targetBatch.workflowId, Math.max(1, activeCount), { commit: false });
     targetBatch.backgroundIds = bgPlan.ids;

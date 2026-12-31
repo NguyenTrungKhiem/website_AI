@@ -19,6 +19,9 @@ import {
   sanitizeFlowMotionText,
   deriveMotionOptionProfile,
   splitMotionIntoParts,
+  normalizePartPlan,
+  compileMotionBeatsToPrompt,
+  normalizeMotionBeat,
   fmtSec,
 } from './videoMotionAnalyzer.js';
 
@@ -69,6 +72,11 @@ export function viewVideoMotion(m) {
     cleanedBgAssetId: cleaned?.id || m.cleanedBgAssetId || null,
     hasCleanedBg: Boolean(cleaned),
     pendingExtension: m.analysisStatus === 'chatgpt-helper:pending',
+    pendingAntigravity: m.analysisStatus === 'antigravity:pending',
+    musePro: Boolean(
+      m.refinedBy === 'Antigravity'
+      && (m.museDirectivesEn || m.inSceneFramingEn || m.facialActingArcEn || (m.beats || []).some((b) => b.framing || b.handsProps || b.gazeExpression || b.facialArc || b.microExpressions)),
+    ),
   };
 }
 
@@ -95,7 +103,7 @@ function defaultTitleForImport(platform, authorName, originalName = '') {
   return `Chuyển động ${src} mới`;
 }
 
-function registerRecord({ id, gender, platform, sourceUrl, canonicalUrl, authorName, caption, videoPath, assets, originalName = '' }) {
+function registerRecord({ id, gender, platform, sourceUrl, canonicalUrl, authorName, caption, videoPath, assets, originalName = '', analyzer = 'antigravity' }) {
   const analysisPrompt = buildMotionAnalysisPrompt({
     gender,
     durationSec: assets.durationSec,
@@ -128,6 +136,11 @@ function registerRecord({ id, gender, platform, sourceUrl, canonicalUrl, authorN
     hasBag: false,
     cameraStyle: '',
     backgroundDescriptionEn: '',
+    inSceneFramingEn: '',
+    facialActingArcEn: '',
+    museDirectivesEn: '',
+    seamNotes: '',
+    partPlan: null,
     beats: [],
     part1PromptEn: '',
     part2PromptEn: '',
@@ -138,7 +151,7 @@ function registerRecord({ id, gender, platform, sourceUrl, canonicalUrl, authorN
     frameTimestamps: assets.frameTimestamps,
     rawBgAssetId: null,
     cleanedBgAssetId: null,
-    analysisStatus: 'chatgpt-helper:pending',
+    analysisStatus: analyzer === 'chatgpt' ? 'chatgpt-helper:pending' : 'antigravity:pending',
     analysisModel: null,
     analysisPrompt,
     analysisError: null,
@@ -155,9 +168,9 @@ function registerRecord({ id, gender, platform, sourceUrl, canonicalUrl, authorN
 }
 
 /**
- * Tải 1 video từ link TikTok / Facebook, cắt Contact Sheet có mốc giây và đưa vào hàng đợi Extension ChatGPT Helper.
+ * Tải 1 video từ link TikTok / Facebook, cắt Contact Sheet có mốc giây và đưa vào hàng đợi Antigravity (mặc định) hoặc ChatGPT Extension.
  */
-export async function importVideoMotionFromUrl({ url, gender = 'female' }) {
+export async function importVideoMotionFromUrl({ url, gender = 'female', analyzer = 'antigravity' }) {
   const platform = detectVideoPlatform(url);
   if (!platform) {
     throw new Error(`Link không được hỗ trợ (chỉ nhận TikTok hoặc Facebook): ${url}`);
@@ -182,6 +195,7 @@ export async function importVideoMotionFromUrl({ url, gender = 'female' }) {
       caption: dl.caption || '',
       videoPath,
       assets,
+      analyzer,
     });
     return viewVideoMotion(rec);
   } catch (e) {
@@ -193,7 +207,7 @@ export async function importVideoMotionFromUrl({ url, gender = 'female' }) {
 /**
  * Nhập hàng loạt nhiều link TikTok / Facebook.
  */
-export async function importVideoMotionsBatch({ urls = [], rawText = '', gender = 'female' }) {
+export async function importVideoMotionsBatch({ urls = [], rawText = '', gender = 'female', analyzer = 'antigravity' }) {
   const list = Array.isArray(urls) && urls.length
     ? urls.map((u) => String(u || '').trim()).filter(Boolean)
     : extractVideoUrlsFromText(rawText);
@@ -204,7 +218,7 @@ export async function importVideoMotionsBatch({ urls = [], rawText = '', gender 
   const errors = [];
   for (const url of list) {
     try {
-      const item = await importVideoMotionFromUrl({ url, gender });
+      const item = await importVideoMotionFromUrl({ url, gender, analyzer });
       items.push(item);
     } catch (e) {
       errors.push({ url, error: e.message || String(e) });
@@ -216,7 +230,7 @@ export async function importVideoMotionsBatch({ urls = [], rawText = '', gender 
 /**
  * Nhập video từ file MP4 / MOV / WEBM người dùng tải từ máy.
  */
-export async function importVideoMotionFromFile({ tempPath, originalName = 'video.mp4', gender = 'female', sourceUrl = '' }) {
+export async function importVideoMotionFromFile({ tempPath, originalName = 'video.mp4', gender = 'female', sourceUrl = '', analyzer = 'antigravity' }) {
   if (!tempPath || !fs.existsSync(tempPath)) throw new Error('Không tìm thấy file video tải lên.');
   const id = newId();
   const outDir = path.join(DIRS.videoMotions, id);
@@ -237,6 +251,7 @@ export async function importVideoMotionFromFile({ tempPath, originalName = 'vide
       videoPath,
       assets,
       originalName,
+      analyzer,
     });
     return viewVideoMotion(rec);
   } catch (e) {
@@ -267,6 +282,11 @@ export async function applyMotionAnalysisResult(id, { rawText, modelLabel = 'Cha
   m.startsFromBack = parsed.startsFromBack;
   m.cameraStyle = parsed.cameraStyle;
   m.backgroundDescriptionEn = parsed.backgroundDescriptionEn;
+  m.inSceneFramingEn = parsed.inSceneFramingEn || '';
+  m.facialActingArcEn = parsed.facialActingArcEn || '';
+  m.museDirectivesEn = parsed.museDirectivesEn || '';
+  m.seamNotes = parsed.seamNotes || '';
+  m.partPlan = parsed.partPlan || null;
   m.beats = parsed.beats;
   m.part1PromptEn = parsed.part1PromptEn;
   m.part2PromptEn = parsed.part2PromptEn;
@@ -334,7 +354,7 @@ export function requestReanalyzeMotion(id) {
 /**
  * Cập nhật thủ công thông tin chuyển động (tên, chuỗi mô tả, beats, yêu thích...).
  */
-export function updateVideoMotion(id, patch = {}) {
+export async function updateVideoMotion(id, patch = {}) {
   const m = getVideoMotion(id);
   if (!m) throw new Error('Không tìm thấy mẫu chuyển động');
   if (typeof patch.title === 'string') m.title = patch.title.trim().slice(0, 80) || m.title;
@@ -356,6 +376,10 @@ export function updateVideoMotion(id, patch = {}) {
   }
   if (typeof patch.cameraStyle === 'string') m.cameraStyle = sanitizeFlowMotionText(patch.cameraStyle);
   if (typeof patch.backgroundDescriptionEn === 'string') m.backgroundDescriptionEn = sanitizeFlowMotionText(patch.backgroundDescriptionEn);
+  if (typeof patch.inSceneFramingEn === 'string') m.inSceneFramingEn = sanitizeFlowMotionText(patch.inSceneFramingEn);
+  if (typeof patch.facialActingArcEn === 'string') m.facialActingArcEn = sanitizeFlowMotionText(patch.facialActingArcEn).slice(0, 500);
+  if (typeof patch.museDirectivesEn === 'string') m.museDirectivesEn = sanitizeFlowMotionText(patch.museDirectivesEn);
+  if (typeof patch.seamNotes === 'string') m.seamNotes = patch.seamNotes.trim().slice(0, 600);
   if (typeof patch.settingType === 'string' && patch.settingType.trim()) m.settingType = patch.settingType.trim().toLowerCase().slice(0, 40);
   if (patch.refinedBy === null || typeof patch.refinedBy === 'string') {
     m.refinedBy = patch.refinedBy ? patch.refinedBy.trim().slice(0, 60) : null;
@@ -367,17 +391,21 @@ export function updateVideoMotion(id, patch = {}) {
   if (typeof patch.part2PromptEn === 'string') m.part2PromptEn = patch.part2PromptEn.trim();
   if (Array.isArray(patch.beats)) {
     m.beats = patch.beats
-      .filter((b) => b && (b.promptEn || b.actionVi))
-      .map((b) => ({
-        startSec: Math.round(Math.max(0, Number(b.startSec) || 0) * 10) / 10,
-        endSec: Math.round(Math.max((Number(b.startSec) || 0) + 0.2, Number(b.endSec) || 2) * 10) / 10,
-        shot: String(b.shot || 'medium-full'),
-        actionVi: String(b.actionVi || '').trim(),
-        promptEn: sanitizeFlowMotionText(b.promptEn || b.actionVi || ''),
-      }))
+      .map((b, idx) => normalizeMotionBeat(b, idx))
+      .filter(Boolean)
       .sort((a, b) => a.startSec - b.startSec);
-    // Tự dựng lại part1PromptEn / part2PromptEn theo plan chia đoạn <=10s nếu không truyền tay
-    const split = splitMotionIntoParts(m, { maxPartSec: 10, maxParts: 3 });
+  }
+  if (patch.partPlan === null) {
+    m.partPlan = null;
+  } else if (Array.isArray(patch.partPlan)) {
+    m.partPlan = normalizePartPlan(patch.partPlan, m.beats.length, { maxPartSec: 12 }) || null;
+  } else if (Array.isArray(patch.beats) && m.partPlan) {
+    // Đảm bảo partPlan cũ vẫn khớp độ dài m.beats mới
+    m.partPlan = normalizePartPlan(m.partPlan, m.beats.length, { maxPartSec: 12 }) || null;
+  }
+  if (Array.isArray(patch.beats) || patch.partPlan !== undefined) {
+    // Tự dựng lại part1PromptEn / part2PromptEn theo plan chia đoạn mượt nếu không truyền tay
+    const split = splitMotionIntoParts(m, { engine: 'muse', maxPartSec: 12, maxParts: 3, minBeatSec: 1.2 });
     if (typeof patch.part1PromptEn !== 'string' && split.parts[0]?.beats?.length) {
       m.part1PromptEn = split.parts[0].beats.map((b) => `${fmtSec(b.startSec)}-${fmtSec(b.endSec)}s: ${b.promptEn}`).join('\n');
     }
@@ -385,9 +413,76 @@ export function updateVideoMotion(id, patch = {}) {
       m.part2PromptEn = split.parts[1].beats.map((b) => `${fmtSec(b.startSec)}-${fmtSec(b.endSec)}s: ${b.promptEn}`).join('\n');
     }
   }
+  // Hoàn tất trực tiếp khi Antigravity apply (không cần qua ChatGPT Extension)
+  if (patch.analysisStatus === 'done' || (Array.isArray(patch.beats) && patch.beats.length > 0 && m.analysisStatus !== 'done')) {
+    m.analysisStatus = 'done';
+    m.analysisError = null;
+    m.analyzedAt = m.analyzedAt || Date.now();
+    m.analysisModel = patch.analysisModel || patch.refinedBy || 'Antigravity';
+  }
+  // Nếu cập nhật bestBackgroundSec khác rõ so với rawBgSec hiện tại -> tự cắt lại raw-bg.png
+  if (patch.bestBackgroundSec != null && Number.isFinite(Number(patch.bestBackgroundSec))) {
+    const clampedSec = Math.round(Math.max(0, Math.min(Math.max(0, (m.durationSec || 10) - 0.1), Number(patch.bestBackgroundSec))) * 10) / 10;
+    if (m.videoPath && fs.existsSync(m.videoPath) && Math.abs((m.rawBgSec ?? -1) - clampedSec) > 0.25) {
+      try {
+        await extractMotionFrameAt(m.videoPath, clampedSec, m.rawBgPath, { jpeg: false });
+        m.rawBgSec = clampedSec;
+        m.cleanedBgAssetId = null;
+      } catch (e) {
+        console.warn('[VideoMotion] Không cắt lại được bối cảnh khi update:', e.message);
+      }
+    }
+    m.bestBackgroundSec = clampedSec;
+  }
   m.updatedAt = Date.now();
   save();
   return viewVideoMotion(m);
+}
+
+export function previewMusePrompt(id) {
+  const m = getVideoMotion(id);
+  if (!m) throw new Error('Không tìm thấy mẫu chuyển động');
+  const split = splitMotionIntoParts(m, { engine: 'muse', maxPartSec: 12, maxParts: 3, minBeatSec: 1.2 });
+  const vars = {
+    MODEL: m.gender === 'male' ? 'the man' : 'the woman',
+    OUTFIT: '@Image1',
+    BACK: '@Image2',
+    BG: 'the exact room in @Image1',
+    CODE: '',
+  };
+  const parts = split.parts.map((p, idx) => ({
+    partNumber: idx + 1,
+    duration: p.duration,
+    durationSec: p.durationSec,
+    origStartSec: p.origStartSec,
+    origEndSec: p.origEndSec,
+    beatCount: p.beats.length,
+    minBeatSecActual: p.minBeatSecActual,
+    avgSecPerBeat: p.avgSecPerBeat,
+    labelVi: p.labelVi || '',
+    reasonVi: p.reasonVi || '',
+    prompt: compileMotionBeatsToPrompt({
+      motion: m,
+      targetSec: p.durationSec,
+      inScene: true,
+      gender: m.gender,
+      customBeats: p.beats,
+      engine: 'muse',
+      vars,
+    }),
+  }));
+  return {
+    id: m.id,
+    title: m.title,
+    partCount: parts.length,
+    splitSource: split.source || 'auto',
+    maxPartSec: split.maxPartSec || 12,
+    seamNotes: m.seamNotes || '',
+    inSceneFramingEn: m.inSceneFramingEn || '',
+    facialActingArcEn: m.facialActingArcEn || '',
+    museDirectivesEn: m.museDirectivesEn || '',
+    parts,
+  };
 }
 
 /**
@@ -470,8 +565,14 @@ export function snapshotVideoMotion(motion) {
     startsFromBack: profile.startsFromBack,
     refinedBy: motion.refinedBy || null,
     refinedAt: motion.refinedAt || null,
+    updatedAt: motion.updatedAt || motion.refinedAt || motion.analyzedAt || Date.now(),
     cameraStyle: motion.cameraStyle || '',
     backgroundDescriptionEn: motion.backgroundDescriptionEn || '',
+    inSceneFramingEn: motion.inSceneFramingEn || '',
+    facialActingArcEn: motion.facialActingArcEn || '',
+    museDirectivesEn: motion.museDirectivesEn || '',
+    seamNotes: motion.seamNotes || '',
+    partPlan: Array.isArray(motion.partPlan) ? motion.partPlan.map((p) => ({ ...p })) : null,
     beats: Array.isArray(motion.beats) ? motion.beats.map((b) => ({ ...b })) : [],
     part1PromptEn: motion.part1PromptEn || '',
     part2PromptEn: motion.part2PromptEn || '',

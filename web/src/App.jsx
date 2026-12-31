@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import CutPage from './pages/CutPage.jsx';
+import AudioPage from './pages/AudioPage.jsx';
 import MergePage from './pages/MergePage.jsx';
 import PublishPage from './pages/PublishPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
@@ -23,6 +24,7 @@ function buildTabs(workflows = []) {
   return [
     { id: 'cut', label: 'Cắt video', icon: '✂️' },
     ...items,
+    { id: 'audio', label: 'Âm thanh', icon: '🎵' },
     { id: 'merge', label: 'Ghép video', icon: '🎞️' },
     { id: 'publish', label: 'Đăng video', icon: '🚀' },
     { id: 'settings', label: 'Cài đặt', icon: '⚙️' },
@@ -38,7 +40,7 @@ export default function App() {
   const [state, setState] = useState(null);
   const [error, setError] = useState(null);
   // Video được chọn để chuyển sang bước sau
-  const [handoff, setHandoff] = useState({ merge: [], publish: [] });
+  const [handoff, setHandoff] = useState({ merge: [], publish: [], audio: null });
 
   const refresh = useCallback(async () => {
     try {
@@ -115,6 +117,7 @@ export default function App() {
           <>
             {tab === 'cut' && <CutPage {...props} />}
             {curWf && <WorkflowPage key={curWf.id} {...props} wf={curWf} siblings={wfTab.members} />}
+            {tab === 'audio' && <AudioPage {...props} />}
             {tab === 'merge' && <MergePage {...props} />}
             {tab === 'publish' && <PublishPage {...props} />}
             {tab === 'settings' && <SettingsPage {...props} />}

@@ -243,8 +243,64 @@ function parsePromptTextToBeats(blockText, defaultDur = 10) {
   return beats;
 }
 
+const TRANSITION_LABELS = {
+  'jump-cut': 'Hard jump cut',
+  'match-cut': 'Clean instant match cut',
+  continuous: 'Continuous smooth motion',
+};
+
+function normalizeTransition(raw, promptText = '') {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s.includes('match')) return 'match-cut';
+  if (s.includes('jump') || s === 'cut' || s === 'hard-cut') return 'jump-cut';
+  if (s.includes('cont') || s.includes('smooth')) return 'continuous';
+  if (/\bmatch\s+cut\b/i.test(promptText)) return 'match-cut';
+  if (/\bjump\s+cut\b/i.test(promptText)) return 'jump-cut';
+  return '';
+}
+
+function normalizeBeatExtras(b = {}, promptEn = '') {
+  const transition = normalizeTransition(b.transition, promptEn);
+  const framing = sanitizeFlowMotionText(b.framing || '').slice(0, 180);
+  const handsProps = sanitizeFlowMotionText(b.handsProps || '').slice(0, 260);
+  const facialArc = sanitizeFlowMotionText(b.facialArc || '').slice(0, 180);
+  const gazeExpression = sanitizeFlowMotionText(b.gazeExpression || '').slice(0, 220);
+  const microExpressions = sanitizeFlowMotionText(b.microExpressions || '').slice(0, 260);
+  const hairFabricPhysics = sanitizeFlowMotionText(b.hairFabricPhysics || '').slice(0, 240);
+  const pacing = sanitizeFlowMotionText(b.pacing || '').slice(0, 120);
+  return {
+    ...(transition ? { transition } : {}),
+    ...(framing ? { framing } : {}),
+    ...(handsProps ? { handsProps } : {}),
+    ...(facialArc ? { facialArc } : {}),
+    ...(gazeExpression ? { gazeExpression } : {}),
+    ...(microExpressions ? { microExpressions } : {}),
+    ...(hairFabricPhysics ? { hairFabricPhysics } : {}),
+    ...(pacing ? { pacing } : {}),
+  };
+}
+
+export function normalizeMotionBeat(b, idx = 0) {
+  if (!b || typeof b !== 'object') return null;
+  const promptEn = neutralizeGarmentTerms(sanitizeFlowMotionText(b.promptEn || b.prompt || b.motion || ''));
+  const actionVi = String(b.actionVi || b.action || b.description || '').trim();
+  if (!promptEn && !actionVi) return null;
+  const startSec = Number.isFinite(Number(b.startSec)) ? Math.max(0, Number(b.startSec)) : idx * 2;
+  const endSec = Number.isFinite(Number(b.endSec)) ? Math.max(startSec + 0.2, Number(b.endSec)) : startSec + 2;
+  const rawShot = String(b.shot || 'medium-full').trim().toLowerCase();
+  const basePrompt = promptEn || actionVi;
+  return {
+    startSec: Math.round(startSec * 10) / 10,
+    endSec: Math.round(endSec * 10) / 10,
+    shot: SHOT_TYPES.has(rawShot) ? rawShot : 'medium-full',
+    actionVi: actionVi || basePrompt.slice(0, 90),
+    promptEn: basePrompt,
+    ...normalizeBeatExtras(b, basePrompt),
+  };
+}
+
 /**
- * Chuẩn hoá và kiểm tra JSON kết quả phân tích từ ChatGPT.
+ * Chuẩn hoá và kiểm tra JSON kết quả phân tích từ ChatGPT hoặc Antigravity.
  */
 export function parseMotionAnalysisJson(rawText, { durationSec = 10, gender = 'female' } = {}) {
   const jsonText = extractJsonObjectText(rawText);
@@ -252,7 +308,7 @@ export function parseMotionAnalysisJson(rawText, { durationSec = 10, gender = 'f
   try {
     data = JSON.parse(jsonText);
   } catch (e) {
-    throw new Error(`JSON không hợp lệ (${e.message}). Hãy kiểm tra lại phản hồi từ ChatGPT.`);
+    throw new Error(`JSON không hợp lệ (${e.message}). Hãy kiểm tra lại phản hồi phân tích.`);
   }
   if (!data || typeof data !== 'object') {
     throw new Error('Dữ liệu phân tích phải là 1 JSON object.');
@@ -260,24 +316,7 @@ export function parseMotionAnalysisJson(rawText, { durationSec = 10, gender = 'f
 
   const maxDur = Math.max(0.5, Number(durationSec) || 10);
   const rawBeats = Array.isArray(data.beats) ? data.beats : [];
-  let beats = rawBeats
-    .map((b, idx) => {
-      if (!b || typeof b !== 'object') return null;
-      const promptEn = neutralizeGarmentTerms(sanitizeFlowMotionText(b.promptEn || b.prompt || b.motion || ''));
-      const actionVi = String(b.actionVi || b.action || b.description || '').trim();
-      if (!promptEn && !actionVi) return null;
-      const startSec = Number.isFinite(Number(b.startSec)) ? Math.max(0, Number(b.startSec)) : idx * 2;
-      const endSec = Number.isFinite(Number(b.endSec)) ? Math.max(startSec + 0.3, Number(b.endSec)) : startSec + 2;
-      const rawShot = String(b.shot || 'medium-full').trim().toLowerCase();
-      return {
-        startSec: Math.round(startSec * 10) / 10,
-        endSec: Math.round(endSec * 10) / 10,
-        shot: SHOT_TYPES.has(rawShot) ? rawShot : 'medium-full',
-        actionVi: actionVi || promptEn.slice(0, 90),
-        promptEn: promptEn || actionVi,
-      };
-    })
-    .filter(Boolean);
+  let beats = rawBeats.map((b, idx) => normalizeMotionBeat(b, idx)).filter(Boolean);
 
   let part1PromptEn = neutralizeGarmentTerms(sanitizeFlowMotionText(data.part1PromptEn || data.part1 || ''));
   // Giữ xuống dòng cho part1PromptEn / part2PromptEn nếu ChatGPT trả nhiều dòng mốc giây
@@ -358,6 +397,11 @@ export function parseMotionAnalysisJson(rawText, { durationSec = 10, gender = 'f
     ...(typeof data.startsFromBack === 'boolean' ? { startsFromBack: data.startsFromBack } : {}),
     cameraStyle: sanitizeFlowMotionText(data.cameraStyle || 'steady vertical 9:16 portrait camera, natural light'),
     backgroundDescriptionEn: sanitizeFlowMotionText(data.backgroundDescriptionEn || ''),
+    inSceneFramingEn: sanitizeFlowMotionText(data.inSceneFramingEn || ''),
+    facialActingArcEn: sanitizeFlowMotionText(data.facialActingArcEn || '').slice(0, 500),
+    museDirectivesEn: sanitizeFlowMotionText(data.museDirectivesEn || ''),
+    seamNotes: String(data.seamNotes || '').trim().slice(0, 600),
+    partPlan: normalizePartPlan(data.partPlan, beats.length),
     beats,
     part1PromptEn,
     part2PromptEn,
@@ -389,13 +433,175 @@ export function snapPartDurationSec(sec, { allowedSec = null, minSec = 4, maxSec
 }
 
 /**
- * Tự động chia kịch bản chuyển động dài (> 10.5s) thành tối đa 3 phân cảnh con ≤ 10s
- * cắt đúng ranh giới giữa 2 beat (không bao giờ cắt ngang 1 động tác).
- * - <= 10.5s: 1 đoạn (4..10s)
- * - 10.6–20.5s: 2 đoạn (10s + phần còn lại, vd 16.3s -> 10s + 6s)
- * - 20.6s+: 3 đoạn (10s + 10s + phần còn lại, vd 27.4s -> 10s + 10s + 7s hoặc 8s trên Omni 1.1)
+ * Chuẩn hoá kế hoạch chia hồi tường minh `partPlan` do Antigravity thiết kế khi chạy `/cm`.
+ * Trả về mảng liên tục phủ đúng `[0, beatCount]`, hoặc `null` nếu không hợp lệ / rỗng.
  */
-export function splitMotionIntoParts(motion = {}, { maxPartSec = 10, maxParts = 3, allowedSec = null } = {}) {
+export function normalizePartPlan(rawPlan, beatCount, { maxPartSec = 12, minSec = 4 } = {}) {
+  if (!Array.isArray(rawPlan) || !rawPlan.length || !Number.isInteger(beatCount) || beatCount <= 0) {
+    return null;
+  }
+  const clean = [];
+  let expectedStart = 0;
+  for (const item of rawPlan) {
+    if (!item || typeof item !== 'object') return null;
+    const range = Array.isArray(item.beatRange) && item.beatRange.length === 2 ? item.beatRange : null;
+    const startBeat = range ? Number(range[0]) : Number(item.startBeat);
+    const endBeat = range ? Number(range[1]) : Number(item.endBeat);
+    if (!Number.isInteger(startBeat) || !Number.isInteger(endBeat)) return null;
+    if (startBeat !== expectedStart || endBeat <= startBeat || endBeat > beatCount) return null;
+    const clampDur = (v, cap = maxPartSec) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.max(minSec, Math.min(cap, Math.round(n))) : null;
+    };
+    const museDurationSec = clampDur(item.museDurationSec, 12);
+    const flowDurationSec = clampDur(item.flowDurationSec, 10);
+    const durationSec = clampDur(item.durationSec, maxPartSec);
+    clean.push({
+      labelVi: String(item.labelVi || '').trim().slice(0, 120),
+      beatRange: [startBeat, endBeat],
+      startBeat,
+      endBeat,
+      ...(durationSec != null ? { durationSec } : {}),
+      ...(museDurationSec != null ? { museDurationSec } : {}),
+      ...(flowDurationSec != null ? { flowDurationSec } : {}),
+      ...(item.reasonVi ? { reasonVi: String(item.reasonVi).trim().slice(0, 240) } : {}),
+    });
+    expectedStart = endBeat;
+  }
+  if (expectedStart !== beatCount) return null;
+  return clean;
+}
+
+const HAND_PROP_RE = /\b(zipper|zip|hair|bun|pin|cushion|powder|puff|mascara|earring|bracelet|clutch|bag|purse|button|pocket|glasses|sunglasses|hat|cap|watch|ring|necklace)\b/i;
+const MOTION_SHIFT_RE = /\b(turn|turns|pivot|pivots|spin|spins|rotate|rotates|walk|walks|step|steps)\b/i;
+
+/**
+ * Chấm trọng số độ phức tạp của 1 nhịp để chia đoạn cân bằng theo mật độ động tác thật
+ * thay vì cắt cứng theo mốc đồng hồ.
+ */
+export function scoreBeatComplexity(beat = {}) {
+  let w = 1.0;
+  const text = `${beat?.promptEn || ''} ${beat?.handsProps || ''}`;
+  if ((beat?.handsProps && String(beat.handsProps).trim()) || HAND_PROP_RE.test(text)) {
+    w += 0.25;
+  }
+  if (beat?.transition === 'jump-cut' || beat?.transition === 'match-cut') {
+    w += 0.15;
+  }
+  if (beat?.shot === 'close-up' || MOTION_SHIFT_RE.test(beat?.promptEn || '')) {
+    w += 0.15;
+  }
+  return Math.round(w * 100) / 100;
+}
+
+/**
+ * Nắn thời lượng từng nhịp trong 1 phân cảnh sao cho liền mạch 0.0 → targetDur,
+ * giữ nguyên từng nhịp riêng biệt (không gộp) và đảm bảo mỗi nhịp >= minBeatSec (mặc định 1.2s)
+ * bất cứ khi nào ngân sách thời lượng cho phép.
+ */
+export function rebalanceBeatsForSmoothPacing(slice, origStart, origEnd, targetDur, { minBeatSec = 1.2 } = {}) {
+  if (!Array.isArray(slice) || !slice.length) return [];
+  const totalT = Math.round(Math.max(0.5, Number(targetDur) || 4) * 10) / 10;
+  const rawDurs = slice.map((b) => Math.max(0.2, (Number(b.endSec) || 0) - (Number(b.startSec) || 0)));
+  const rawSum = rawDurs.reduce((s, x) => s + x, 0) || slice.length;
+
+  // Khi slice.length * minBeatSec <= totalT thì giữ sàn đúng 1.2s; ngược lại hạ sàn tối đa có thể
+  const canHonorFloor = slice.length * minBeatSec <= totalT + 1e-6;
+  const floor = canHonorFloor
+    ? minBeatSec
+    : Math.max(0.4, (totalT / slice.length) * 0.96);
+
+  const cur = rawDurs.map((d) => (d / rawSum) * totalT);
+  const locked = new Array(slice.length).fill(false);
+
+  for (let iter = 0; iter < slice.length + 2; iter++) {
+    let newlyLocked = false;
+    for (let i = 0; i < slice.length; i++) {
+      if (!locked[i] && cur[i] < floor - 1e-9) {
+        cur[i] = floor;
+        locked[i] = true;
+        newlyLocked = true;
+      }
+    }
+    if (!newlyLocked) break;
+    const lockedCount = locked.filter(Boolean).length;
+    const remBudget = Math.max(0, totalT - lockedCount * floor);
+    let unlockedSum = 0;
+    for (let i = 0; i < slice.length; i++) {
+      if (!locked[i]) unlockedSum += rawDurs[i];
+    }
+    if (unlockedSum <= 0) break;
+    for (let i = 0; i < slice.length; i++) {
+      if (!locked[i]) cur[i] = (rawDurs[i] / unlockedSum) * remBudget;
+    }
+  }
+
+  // Làm tròn theo bước 0.1s bằng đơn vị tenths để tổng chính xác tuyệt đối và không rớt dưới sàn
+  const totalTenths = Math.round(totalT * 10);
+  const floorTenths = canHonorFloor
+    ? Math.round(minBeatSec * 10)
+    : Math.max(4, Math.floor(floor * 10));
+
+  let tenths = cur.map((x) => Math.max(floorTenths, Math.round(x * 10)));
+  let diff = totalTenths - tenths.reduce((s, x) => s + x, 0);
+
+  let guard = 0;
+  while (diff !== 0 && guard < 200) {
+    guard++;
+    if (diff > 0) {
+      // Cộng 0.1s vào nhịp có sai số phần dư dương lớn nhất (hoặc nhịp dài nhất)
+      let pick = 0;
+      let bestScore = -Infinity;
+      for (let i = 0; i < tenths.length; i++) {
+        const s = cur[i] * 10 - tenths[i];
+        if (s > bestScore) { bestScore = s; pick = i; }
+      }
+      tenths[pick] += 1;
+      diff -= 1;
+    } else {
+      // Trừ 0.1s từ nhịp có slack > floorTenths lớn nhất
+      let pick = -1;
+      let maxVal = floorTenths;
+      for (let i = 0; i < tenths.length; i++) {
+        if (tenths[i] > maxVal) {
+          maxVal = tenths[i];
+          pick = i;
+        }
+      }
+      if (pick < 0) break;
+      tenths[pick] -= 1;
+      diff += 1;
+    }
+  }
+
+  let cursor = 0;
+  return slice.map((b, i) => {
+    const startSec = cursor / 10;
+    cursor += tenths[i];
+    const endSec = i === slice.length - 1 ? totalT : cursor / 10;
+    return {
+      ...b,
+      startSec: Math.round(startSec * 10) / 10,
+      endSec: Math.round(Math.max(startSec + 0.2, endSec) * 10) / 10,
+    };
+  });
+}
+
+/**
+ * Chia kịch bản chuyển động thành các phân cảnh con mượt mà, không cắt cứng tại 10s:
+ * - Ưu tiên `motion.partPlan` do Antigravity thiết kế khi chạy `/cm`.
+ * - Fallback tự động cân bằng mật độ động tác + ưu tiên ranh giới `jump-cut` / đổi cỡ cảnh.
+ * - Muse AI hỗ trợ tới `12s/đoạn`, Flow hỗ trợ tới `10s/đoạn` (Omni 1.1: [4,6,8,10]).
+ * - Giữ nguyên từng beat riêng biệt và tự nắn thời gian mỗi nhịp >= `minBeatSec` (1.2s).
+ */
+export function splitMotionIntoParts(
+  motion = {},
+  { engine = 'flow', maxPartSec = null, maxParts = 3, allowedSec = null, minBeatSec = 1.2 } = {},
+) {
+  const isMuse = engine === 'muse';
+  const partMaxSec = Number(maxPartSec) > 0 ? Number(maxPartSec) : (isMuse ? 12 : 10);
+  const secPerWeightedBeat = isMuse ? 1.35 : 1.15;
+
   const rawBeats = Array.isArray(motion?.beats)
     ? motion.beats
         .map((b) => {
@@ -412,79 +618,196 @@ export function splitMotionIntoParts(motion = {}, { maxPartSec = 10, maxParts = 
   const maxBeatEnd = rawBeats.length ? Math.max(...rawBeats.map((b) => b.endSec)) : 0;
   const rawTotal = Math.max(Number(motion?.durationSec) || 0, maxBeatEnd, 4);
 
-  const rebaseBeats = (slice, origStart, origEnd, targetDur) => {
-    if (!slice.length) return [];
-    const span = Math.max(0.5, origEnd - origStart);
-    const scale = targetDur / span;
-    return slice.map((b) => {
-      const a = Math.max(0, (b.startSec - origStart) * scale);
-      const c = Math.min(targetDur, Math.max(a + 0.2, (b.endSec - origStart) * scale));
-      return {
-        ...b,
-        startSec: Math.round(a * 10) / 10,
-        endSec: Math.round(c * 10) / 10,
-      };
-    });
+  const summarizeBeats = (beats, durationSec) => {
+    if (!beats.length) return { minBeatSecActual: durationSec, avgSecPerBeat: durationSec };
+    const durs = beats.map((b) => Math.round(Math.max(0.1, b.endSec - b.startSec) * 10) / 10);
+    return {
+      minBeatSecActual: Math.min(...durs),
+      avgSecPerBeat: Math.round((durationSec / beats.length) * 100) / 100,
+    };
   };
 
-  if (rawTotal <= maxPartSec + 0.5 || rawBeats.length < 2) {
-    const dur = snapPartDurationSec(rawTotal, { allowedSec, minSec: 4, maxSec: maxPartSec });
-    const origEnd = Math.max(maxBeatEnd, dur > 0 ? Math.min(rawTotal, dur) : 4, 0.5);
+  // Branch A: Kế hoạch chia hồi tường minh `partPlan` do Antigravity thiết kế
+  const explicitPlan = normalizePartPlan(motion?.partPlan, rawBeats.length, { maxPartSec: partMaxSec });
+  if (explicitPlan && rawBeats.length > 0) {
+    const parts = explicitPlan.map((p, i) => {
+      const slice = rawBeats.slice(p.startBeat, p.endBeat);
+      const origStart = i === 0 ? 0 : slice[0].startSec;
+      const origEnd = Math.max(slice.at(-1).endSec, origStart + 0.5);
+      const requested = isMuse
+        ? (p.museDurationSec || p.durationSec)
+        : (p.flowDurationSec || p.durationSec);
+      const beatFloorDur = slice.length * minBeatSec;
+      const rawDur = Math.max(requested || (origEnd - origStart), beatFloorDur);
+      const durationSec = snapPartDurationSec(rawDur, { allowedSec, minSec: 4, maxSec: partMaxSec });
+      const beats = rebalanceBeatsForSmoothPacing(slice, origStart, origEnd, durationSec, { minBeatSec });
+      const stats = summarizeBeats(beats, durationSec);
+      return {
+        index: i,
+        durationSec,
+        duration: `${durationSec}s`,
+        origStartSec: Math.round(origStart * 10) / 10,
+        origEndSec: Math.round(origEnd * 10) / 10,
+        labelVi: p.labelVi || '',
+        reasonVi: p.reasonVi || '',
+        ...stats,
+        beats,
+      };
+    });
+    return {
+      partCount: parts.length,
+      totalSec: parts.reduce((sum, p) => sum + p.durationSec, 0),
+      rawTotalSec: Math.round(rawTotal * 10) / 10,
+      engine: isMuse ? 'muse' : 'flow',
+      maxPartSec: partMaxSec,
+      source: 'partPlan',
+      parts,
+    };
+  }
+
+  // Branch B: Tự động chia cân bằng theo mật độ động tác + điểm cắt jump-cut
+  const weights = rawBeats.map(scoreBeatComplexity);
+  const totalWeight = weights.reduce((s, w) => s + w, 0) || rawBeats.length || 1;
+  const singleBeatFloor = rawBeats.length * minBeatSec;
+  const maxSingleBeats = isMuse ? 7 : 6;
+
+  if (rawBeats.length < 2 || (rawTotal <= partMaxSec + 0.4 && singleBeatFloor <= partMaxSec + 0.05 && rawBeats.length <= maxSingleBeats)) {
+    const rawComfort = Math.max(rawTotal, singleBeatFloor);
+    const dur = snapPartDurationSec(rawComfort, { allowedSec, minSec: 4, maxSec: partMaxSec });
+    const origEnd = Math.max(maxBeatEnd, 0.5);
+    const beats = rawBeats.length
+      ? rebalanceBeatsForSmoothPacing(rawBeats, 0, origEnd, dur, { minBeatSec })
+      : [];
+    const stats = summarizeBeats(beats, dur);
     return {
       partCount: 1,
       totalSec: dur,
       rawTotalSec: Math.round(rawTotal * 10) / 10,
+      engine: isMuse ? 'muse' : 'flow',
+      maxPartSec: partMaxSec,
+      source: 'auto',
       parts: [{
         index: 0,
         durationSec: dur,
         duration: `${dur}s`,
         origStartSec: 0,
         origEndSec: Math.round(Math.max(maxBeatEnd, rawTotal) * 10) / 10,
-        beats: rawBeats.length ? rebaseBeats(rawBeats, 0, Math.max(maxBeatEnd, 0.5), dur) : [],
+        labelVi: '',
+        reasonVi: '',
+        ...stats,
+        beats,
       }],
     };
   }
 
-  const partCount = Math.min(maxParts, rawBeats.length, Math.max(2, Math.ceil(rawTotal / maxPartSec)));
-  // Chọn các chỉ số ranh giới splitIdx sao cho beats[splitIdx - 1].endSec gần k * maxPartSec nhất
-  const splits = [0];
-  let prev = 0;
-  for (let k = 1; k < partCount; k++) {
-    const targetCut = Math.min(rawTotal - 1, k * maxPartSec);
-    const minIdx = prev + 1;
-    const maxIdx = rawBeats.length - (partCount - k);
-    let bestIdx = minIdx;
-    let bestDist = Infinity;
-    for (let idx = minIdx; idx <= maxIdx; idx++) {
-      const boundaryTime = Number(rawBeats[idx - 1].endSec);
-      const dist = Math.abs(boundaryTime - targetCut);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = idx;
+  const partCount = Math.min(
+    maxParts,
+    rawBeats.length,
+    Math.max(2, Math.ceil(Math.max(rawTotal, singleBeatFloor) / partMaxSec)),
+  );
+
+  const evalSegment = (startIdx, endIdx) => {
+    const slice = rawBeats.slice(startIdx, endIdx);
+    const origStart = startIdx === 0 ? 0 : slice[0].startSec;
+    const origEnd = Math.max(slice.at(-1).endSec, origStart + 0.5);
+    const origSpan = origEnd - origStart;
+    let weight = 0;
+    for (let i = startIdx; i < endIdx; i++) weight += weights[i];
+    const beatFloor = slice.length * minBeatSec;
+    const comfortDur = Math.max(origSpan, beatFloor, Math.min(partMaxSec, weight * secPerWeightedBeat));
+    const overflow = Math.max(0, Math.max(origSpan, beatFloor) - partMaxSec);
+    return { slice, origStart, origEnd, origSpan, weight, beatFloor, comfortDur, overflow };
+  };
+
+  const isWideShot = (s) => s === 'full-body';
+  const isTightShot = (s) => s === 'close-up' || s === 'waist-up' || s === 'back-view';
+  const seamCost = (cutIdx) => {
+    const prevBeat = rawBeats[cutIdx - 1] || {};
+    const nextBeat = rawBeats[cutIdx] || {};
+    let c = 0;
+    if (nextBeat.transition === 'jump-cut') c -= 1.5;
+    else if (nextBeat.transition === 'match-cut') c -= 1.1;
+    else if (nextBeat.transition === 'continuous') c += 1.0;
+    if (prevBeat.shot && nextBeat.shot && prevBeat.shot !== nextBeat.shot) {
+      c -= 0.7;
+      if ((isTightShot(prevBeat.shot) && isWideShot(nextBeat.shot)) || (isWideShot(prevBeat.shot) && isTightShot(nextBeat.shot))) {
+        c -= 0.6;
       }
     }
-    splits.push(bestIdx);
-    prev = bestIdx;
+    return c;
+  };
+
+  let bestSplits = [0, rawBeats.length];
+  let bestCost = Infinity;
+  const n = rawBeats.length;
+
+  if (partCount === 2) {
+    for (let idx = 1; idx < n; idx++) {
+      const L = evalSegment(0, idx);
+      const R = evalSegment(idx, n);
+      const stubPenalty = n >= 4 && (L.slice.length < 2 || R.slice.length < 2) ? 3.0 : 0;
+      const cost = (L.overflow + R.overflow) * 8.0
+        + Math.abs(L.weight / totalWeight - 0.5) * 4.0
+        + (Math.abs(L.slice.length - R.slice.length) / n) * 1.4
+        + seamCost(idx)
+        + stubPenalty;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestSplits = [0, idx, n];
+      }
+    }
+  } else if (partCount === 3) {
+    for (let i = 1; i < n - 1; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const A = evalSegment(0, i);
+        const B = evalSegment(i, j);
+        const C = evalSegment(j, n);
+        const stubPenalty = n >= 6 && (A.slice.length < 2 || B.slice.length < 2 || C.slice.length < 2) ? 2.5 : 0;
+        const bal = Math.abs(A.weight / totalWeight - 1 / 3)
+          + Math.abs(B.weight / totalWeight - 1 / 3)
+          + Math.abs(C.weight / totalWeight - 1 / 3);
+        const cost = (A.overflow + B.overflow + C.overflow) * 8.0
+          + bal * 3.5
+          + seamCost(i)
+          + seamCost(j)
+          + stubPenalty;
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestSplits = [0, i, j, n];
+        }
+      }
+    }
+  } else {
+    // Tổng quát nếu maxParts > 3 (hiếm dùng)
+    bestSplits = [0];
+    let prev = 0;
+    for (let k = 1; k < partCount; k++) {
+      const targetIdx = Math.round((k * n) / partCount);
+      const minIdx = prev + 1;
+      const maxIdx = n - (partCount - k);
+      const pick = Math.max(minIdx, Math.min(maxIdx, targetIdx));
+      bestSplits.push(pick);
+      prev = pick;
+    }
+    bestSplits.push(n);
   }
-  splits.push(rawBeats.length);
 
   const parts = [];
-  for (let i = 0; i < partCount; i++) {
-    const slice = rawBeats.slice(splits[i], splits[i + 1]);
-    const origStart = i === 0 ? 0 : slice[0].startSec;
-    const origEnd = Math.max(slice.at(-1).endSec, origStart + 1);
-    const isLast = i === partCount - 1;
-    const rawRem = rawTotal - maxPartSec * (partCount - 1);
-    const durationSec = isLast
-      ? snapPartDurationSec(rawRem, { allowedSec, minSec: 4, maxSec: maxPartSec })
-      : snapPartDurationSec(maxPartSec, { allowedSec, minSec: 4, maxSec: maxPartSec });
+  for (let i = 0; i < bestSplits.length - 1; i++) {
+    const seg = evalSegment(bestSplits[i], bestSplits[i + 1]);
+    const durationSec = snapPartDurationSec(seg.comfortDur, { allowedSec, minSec: 4, maxSec: partMaxSec });
+    const beats = rebalanceBeatsForSmoothPacing(seg.slice, seg.origStart, seg.origEnd, durationSec, { minBeatSec });
+    const stats = summarizeBeats(beats, durationSec);
     parts.push({
       index: i,
       durationSec,
       duration: `${durationSec}s`,
-      origStartSec: Math.round(origStart * 10) / 10,
-      origEndSec: Math.round(origEnd * 10) / 10,
-      beats: rebaseBeats(slice, origStart, origEnd, durationSec),
+      origStartSec: Math.round(seg.origStart * 10) / 10,
+      origEndSec: Math.round(seg.origEnd * 10) / 10,
+      labelVi: '',
+      reasonVi: '',
+      ...stats,
+      beats,
     });
   }
 
@@ -492,6 +815,9 @@ export function splitMotionIntoParts(motion = {}, { maxPartSec = 10, maxParts = 
     partCount: parts.length,
     totalSec: parts.reduce((sum, p) => sum + p.durationSec, 0),
     rawTotalSec: Math.round(rawTotal * 10) / 10,
+    engine: isMuse ? 'muse' : 'flow',
+    maxPartSec: partMaxSec,
+    source: 'auto',
     parts,
   };
 }
@@ -530,16 +856,21 @@ export function deriveMotionOptionProfile(motion = {}) {
     ? '15s'
     : '10s';
   const useMotionBackground = motion?.useMotionBackground !== false;
-  const split = splitMotionIntoParts(motion, { maxPartSec: 10, maxParts: 3 });
-  const autoSplitParts = split.partCount > 1;
-  const splitPlan = split.parts.map((p) => ({
+  const serializePlan = (sp) => sp.parts.map((p) => ({
     index: p.index,
     durationSec: p.durationSec,
     duration: p.duration,
     beatCount: p.beats.length,
     origStartSec: p.origStartSec,
     origEndSec: p.origEndSec,
+    labelVi: p.labelVi || '',
+    reasonVi: p.reasonVi || '',
+    minBeatSecActual: p.minBeatSecActual,
+    avgSecPerBeat: p.avgSecPerBeat,
   }));
+  const museSplit = splitMotionIntoParts(motion, { engine: 'muse', maxPartSec: 12, maxParts: 3, minBeatSec: 1.2 });
+  const flowSplit = splitMotionIntoParts(motion, { engine: 'flow', maxPartSec: 10, maxParts: 3, minBeatSec: 1.2 });
+  const autoSplitParts = flowSplit.partCount > 1 || museSplit.partCount > 1;
   return {
     introBaseOutfit,
     holdProductIntro,
@@ -549,8 +880,11 @@ export function deriveMotionOptionProfile(motion = {}) {
     duration,
     useMotionBackground,
     autoSplitParts,
-    partCount: split.partCount,
-    splitPlan,
+    partCount: flowSplit.partCount,
+    musePartCount: museSplit.partCount,
+    splitSource: museSplit.source || flowSplit.source || 'auto',
+    splitPlan: serializePlan(flowSplit),
+    museSplitPlan: serializePlan(museSplit),
   };
 }
 
@@ -602,46 +936,37 @@ export function compileMotionBeatsToPrompt({
   cutBeatIndex = -1,
   gender = 'female',
   customBeats = null,
+  engine = 'flow', // 'flow' | 'muse'
 } = {}) {
   const sec = Math.max(4, Number(targetSec) || 10);
+  const isMuse = engine === 'muse';
   let lines = [];
 
+  const mapBeat = (b, idx) => ({
+    a: Math.max(0, Number(b.startSec) || 0),
+    b: Math.max((Number(b.startSec) || 0) + 0.2, Number(b.endSec) || (Number(b.startSec) || 0) + 1.5),
+    text: sanitizeFlowMotionText(b.promptEn || b.actionVi || ''),
+    actionVi: String(b.actionVi || ''),
+    shot: String(b.shot || 'medium-full'),
+    transition: b.transition || '',
+    framing: b.framing || '',
+    handsProps: b.handsProps || '',
+    facialArc: b.facialArc || '',
+    gazeExpression: b.gazeExpression || '',
+    microExpressions: b.microExpressions || '',
+    hairFabricPhysics: b.hairFabricPhysics || '',
+    pacing: b.pacing || '',
+    index: idx,
+  });
+
   if (Array.isArray(customBeats) && customBeats.length) {
-    lines = customBeats.map((b, idx) => ({
-      a: Math.max(0, Number(b.startSec) || 0),
-      b: Math.max((Number(b.startSec) || 0) + 0.2, Number(b.endSec) || (Number(b.startSec) || 0) + 1.5),
-      text: sanitizeFlowMotionText(b.promptEn || b.actionVi || ''),
-      actionVi: String(b.actionVi || ''),
-      shot: String(b.shot || 'medium-full'),
-      index: idx,
-    }));
+    lines = customBeats.map(mapBeat);
   } else if (source === 'part2' && motion?.part2PromptEn) {
-    lines = parsePromptTextToBeats(motion.part2PromptEn, sec).map((b, idx) => ({
-      a: b.startSec,
-      b: b.endSec,
-      text: b.promptEn,
-      actionVi: b.actionVi || '',
-      shot: b.shot || 'medium-full',
-      index: idx,
-    }));
+    lines = parsePromptTextToBeats(motion.part2PromptEn, sec).map((b, idx) => mapBeat(b, idx));
   } else if (Array.isArray(motion?.beats) && motion.beats.length) {
-    lines = motion.beats.map((b, idx) => ({
-      a: Math.max(0, Number(b.startSec) || 0),
-      b: Math.max((Number(b.startSec) || 0) + 0.3, Number(b.endSec) || (Number(b.startSec) || 0) + 2),
-      text: sanitizeFlowMotionText(b.promptEn || b.actionVi || ''),
-      actionVi: String(b.actionVi || ''),
-      shot: String(b.shot || 'medium-full'),
-      index: idx,
-    }));
+    lines = motion.beats.map(mapBeat);
   } else if (motion?.part1PromptEn) {
-    lines = parsePromptTextToBeats(motion.part1PromptEn, sec).map((b, idx) => ({
-      a: b.startSec,
-      b: b.endSec,
-      text: b.promptEn,
-      actionVi: b.actionVi || '',
-      shot: b.shot || 'medium-full',
-      index: idx,
-    }));
+    lines = parsePromptTextToBeats(motion.part1PromptEn, sec).map((b, idx) => mapBeat(b, idx));
   }
 
   if (!lines.length) {
@@ -708,11 +1033,62 @@ export function compileMotionBeatsToPrompt({
     }
 
     const overrides = isIntroHoldBeat ? { OUTFIT: heldProductTag } : {};
-    const finalText = fixModelGrammar(replaceVars(txt, overrides))
+    let bodyText = fixModelGrammar(replaceVars(txt, overrides))
       .replace(/,\s*$/g, '.')
       .replace(/^[a-z]/, (c) => c.toUpperCase());
-    return `${fmtSec(a)}-${fmtSec(Math.max(a + 0.2, b))}s: ${finalText}`;
+
+    if (isMuse) {
+      const trLabel = TRANSITION_LABELS[l.transition] || '';
+      const frameTag = [trLabel, l.framing ? sanitizeFlowMotionText(l.framing) : ''].filter(Boolean).join(' | ');
+      const extras = [];
+      const lowBody = bodyText.toLowerCase();
+      if (l.handsProps) {
+        const hp = sanitizeFlowMotionText(l.handsProps);
+        if (hp && !lowBody.includes(hp.toLowerCase().slice(0, 18))) extras.push(`Hands/props: ${hp.replace(/\.$/, '')}.`);
+      }
+      const facialParts = [];
+      if (l.facialArc) {
+        const fa = sanitizeFlowMotionText(l.facialArc);
+        if (fa && !lowBody.includes(fa.toLowerCase().slice(0, 16))) facialParts.push(fa.replace(/\.$/, ''));
+      }
+      if (l.gazeExpression) {
+        const ge = sanitizeFlowMotionText(l.gazeExpression);
+        if (ge && !lowBody.includes(ge.toLowerCase().slice(0, 18))) facialParts.push(ge.replace(/\.$/, ''));
+      }
+      if (facialParts.length) extras.push(`Facial acting & gaze: ${facialParts.join(' — ')}.`);
+      if (l.microExpressions) {
+        const me = sanitizeFlowMotionText(l.microExpressions);
+        if (me && !lowBody.includes(me.toLowerCase().slice(0, 18))) extras.push(`Micro-expressions: ${me.replace(/\.$/, '')}.`);
+      }
+      if (l.hairFabricPhysics) {
+        const hf = sanitizeFlowMotionText(l.hairFabricPhysics);
+        if (hf && !lowBody.includes(hf.toLowerCase().slice(0, 18))) extras.push(`Hair & fabric: ${hf.replace(/\.$/, '')}.`);
+      }
+      if (l.pacing) {
+        const pc = sanitizeFlowMotionText(l.pacing);
+        if (pc && !lowBody.includes(pc.toLowerCase().slice(0, 14))) extras.push(`Pacing: ${pc.replace(/\.$/, '')}.`);
+      }
+      const prefix = frameTag ? `[${frameTag}] ` : '';
+      const extraText = extras.length ? ' ' + fixModelGrammar(replaceVars(extras.join(' '), overrides)) : '';
+      return `${fmtSec(a)}-${fmtSec(Math.max(a + 0.2, b))}s: ${prefix}${bodyText}${extraText}`;
+    }
+
+    return `${fmtSec(a)}-${fmtSec(Math.max(a + 0.2, b))}s: ${bodyText}`;
   });
+
+  if (isMuse && motion?.facialActingArcEn) {
+    const cleanArc = sanitizeFlowMotionText(motion.facialActingArcEn).trim();
+    if (cleanArc) compiled.push(`Facial Acting Arc: ${cleanArc}`);
+  }
+  if (isMuse && motion?.museDirectivesEn) {
+    let cleanMuse = sanitizeFlowMotionText(motion.museDirectivesEn).trim();
+    if (cleanMuse) {
+      if (!/\b(tempo|rush|speed-ramp|unhurried)\b/i.test(cleanMuse)) {
+        cleanMuse = `${cleanMuse.replace(/\.$/, '')}. Smooth unhurried natural tempo: give every beat full graceful completion, never speed-ramp or rush hand/body actions.`;
+      }
+      compiled.push(`Muse Continuity & Realism Directives: ${cleanMuse}`);
+    }
+  }
 
   if (motion?.cameraStyle) {
     const cleanCam = sanitizeFlowMotionText(motion.cameraStyle)

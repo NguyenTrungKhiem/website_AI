@@ -83,7 +83,11 @@ export default function ShopBatchPanel({
   isFbConcept = false,
   fbOutfitMode = 'single',
   onChangeFbOutfitMode = null,
+  videoNoVoiceMode = null, // null | 'flat-outfits' | 'model-outfits' | 'male-looks'
+  maxOutfits = 4,
+  emptyLookFn = null,
 }) {
+  const isVideoNoVoice = Boolean(videoNoVoiceMode);
   const cmdKey = `wv_shop_cmd_${wfId}`;
   const autoRunKey = `wv_shop_autorun_${wfId}`;
   const [cmd, setCmd] = useState(() => {
@@ -92,15 +96,15 @@ export default function ShopBatchPanel({
   const [autoRunFlow, setAutoRunFlow] = useState(() => {
     try {
       const saved = localStorage.getItem(autoRunKey);
-      return saved === null ? true : saved === '1';
+      return saved === null ? !isVideoNoVoice : saved === '1';
     } catch {
-      return true;
+      return !isVideoNoVoice;
     }
   });
-  const [count, setCount] = useState(() => (isFbConcept && fbOutfitMode === 'single' ? 1 : 5));
+  const [count, setCount] = useState(() => ((isFbConcept && fbOutfitMode === 'single') || isVideoNoVoice ? 1 : 5));
   useEffect(() => {
-    setCount(isFbConcept && fbOutfitMode === 'single' ? 1 : 5);
-  }, [wfId, isFbConcept, fbOutfitMode]);
+    setCount((isFbConcept && fbOutfitMode === 'single') || isVideoNoVoice ? 1 : 5);
+  }, [wfId, isFbConcept, fbOutfitMode, isVideoNoVoice]);
   const [notice, setNotice] = useState(null);
   const [extractCtx, setExtractCtx] = useState(null); // { batch, item, images, startIdx, product }
   const [wizard, setWizard] = useState(null); // { batchId, index }
@@ -367,6 +371,45 @@ export default function ShopBatchPanel({
     } catch {}
 
     const kolId = freshSetup?.kol?.assetId || batch.modelAssetId || inputs.model || '';
+
+    // Chế độ riêng cho "Video bán hàng thời trang không voice" (Nữ & Nam)
+    if (isVideoNoVoice) {
+      const cap = Math.max(1, Number(maxOutfits) || 4);
+      const picked = cleanedItems.slice(0, cap);
+      const nextInputs = {
+        ...(inputs || {}),
+        ...(kolId && !inputs?.model ? { model: kolId } : {}),
+      };
+      if (videoNoVoiceMode === 'flat-outfits') {
+        nextInputs.outfits = [...new Set(picked.map((it) => it.cleanedAssetId))].slice(0, cap);
+      } else if (videoNoVoiceMode === 'model-outfits') {
+        nextInputs.modelOutfits = picked.map((it) => ({
+          ...emptyModelOutfit(),
+          items: { [it.slot || batch.targetSlot || 'dress']: it.cleanedAssetId },
+        }));
+      } else if (videoNoVoiceMode === 'male-looks') {
+        nextInputs.looks = picked.map((it) => {
+          const base = emptyLookFn ? emptyLookFn() : { items: {}, style: '', main: null, text: '' };
+          const slotKey = it.slot || batch.targetSlot || 'top';
+          return { ...base, items: { [slotKey]: { front: it.cleanedAssetId, back: null } }, main: slotKey };
+        });
+      }
+      setInputs(nextInputs);
+      if (triggerRun && (autoRunFlow || forceRun) && onStartRun) {
+        await onStartRun(nextInputs);
+        setNotice({
+          ok: true,
+          message: `🚀 Đã nạp ${picked.length} trang phục sạch vào Video không voice và bắt đầu chạy!`,
+        });
+        return true;
+      }
+      setNotice({
+        ok: true,
+        message: `✓ Đã nạp ${picked.length} trang phục sạch${cleanedItems.length > cap ? ` (giới hạn ${cap} bộ cho chuyển động này)` : ''} vào form Video không voice bên dưới — chọn chuyển động / bối cảnh / Muse AI rồi bấm ▶ Chạy.`,
+      });
+      return true;
+    }
+
     const rotatedBgs = !isFbConcept
       ? (freshSetup?.backgrounds?.ids?.length
           ? freshSetup.backgrounds.ids.slice(0, cleanedItems.length)
@@ -445,9 +488,40 @@ export default function ShopBatchPanel({
       const next = { ...(prev || {}) };
       if (!next.model || isNewBatchSwitch) {
         const kolId = autoSetup?.kol?.assetId || batch.modelAssetId;
-        if (kolId && state.assets.some((a) => a.id === kolId)) next.model = kolId;
+        if (kolId && state.assets.some((a) => a.id === kolId) && (!isVideoNoVoice || !next.model)) next.model = kolId;
       }
-      if (!isFbConcept && (isNewBatchSwitch || !Array.isArray(next.backgrounds) || !next.backgrounds.length) && (autoSetup?.backgrounds?.ids?.length || batch.backgroundIds?.length)) {
+
+      if (isVideoNoVoice && videoNoVoiceMode === 'flat-outfits') {
+        const cap = Math.max(1, Number(maxOutfits) || 4);
+        const cur = isNewBatchSwitch ? [] : (Array.isArray(next.outfits) ? next.outfits.slice() : []);
+        if (!cur.includes(cleanedAssetId)) cur.push(cleanedAssetId);
+        next.outfits = cur.slice(0, cap);
+        return next;
+      }
+
+      if (isVideoNoVoice && videoNoVoiceMode === 'male-looks') {
+        const cap = Math.max(1, Number(maxOutfits) || 3);
+        const list = Array.isArray(next.looks) && next.looks.length
+          ? next.looks.map((o) => ({ ...o, items: { ...(o.items || {}) } }))
+          : [emptyLookFn ? emptyLookFn() : { items: {}, style: '', main: null, text: '' }];
+        const alreadyIdx = list.findIndex((o) => o.items?.[slotKey]?.front === cleanedAssetId);
+        if (alreadyIdx >= 0) {
+          next.looks = list;
+          return next;
+        }
+        const targetIdx = list.findIndex((o) => !o.items?.[slotKey]?.front && !conflicts.some((c) => !!o.items?.[c]?.front));
+        if (targetIdx >= 0) {
+          list[targetIdx].items[slotKey] = { front: cleanedAssetId, back: null };
+          if (!list[targetIdx].main) list[targetIdx].main = slotKey;
+        } else if (list.length < cap) {
+          const base = emptyLookFn ? emptyLookFn() : { items: {}, style: '', main: null, text: '' };
+          list.push({ ...base, items: { [slotKey]: { front: cleanedAssetId, back: null } }, main: slotKey });
+        }
+        next.looks = list.slice(0, cap);
+        return next;
+      }
+
+      if (!isFbConcept && !isVideoNoVoice && (isNewBatchSwitch || !Array.isArray(next.backgrounds) || !next.backgrounds.length) && (autoSetup?.backgrounds?.ids?.length || batch.backgroundIds?.length)) {
         next.backgrounds = (autoSetup?.backgrounds?.ids?.length ? autoSetup.backgrounds.ids : batch.backgroundIds).slice();
       }
 
@@ -461,10 +535,10 @@ export default function ShopBatchPanel({
       const targetIdx = list.findIndex((o) => !o.items?.[slotKey] && !conflicts.some((c) => !!o.items?.[c]));
       if (targetIdx >= 0) {
         list[targetIdx].items[slotKey] = cleanedAssetId;
-      } else {
+      } else if (!isVideoNoVoice || list.length < maxOutfits) {
         list.push({ ...emptyModelOutfit(), items: { [slotKey]: cleanedAssetId } });
       }
-      next.modelOutfits = list;
+      next.modelOutfits = isVideoNoVoice ? list.slice(0, Math.max(1, Number(maxOutfits) || 3)) : list;
       if (isFbConcept && list.length > 1 && fbOutfitMode !== 'multi') {
         next.fbOutfitMode = 'multi';
         setTimeout(() => onChangeFbOutfitMode?.('multi'), 0);
@@ -703,7 +777,7 @@ export default function ShopBatchPanel({
                 {batch.skippedDuplicateCount > 0 && (
                   <span className="badge gray">Đã lọc {batch.skippedDuplicateCount} mẫu trùng ID</span>
                 )}
-                {!isFbConcept && batch.backgroundRange && (
+                {!isFbConcept && !isVideoNoVoice && batch.backgroundRange && (
                   <span className="badge purple">Bối cảnh xoay vòng: {batch.backgroundRange}</span>
                 )}
               </div>
@@ -741,9 +815,9 @@ export default function ShopBatchPanel({
                   className="small-btn primary-outline"
                   disabled={busy || cleanedCount === 0}
                   onClick={() => finalizeBatchToForm(batch, { triggerRun: false })}
-                  title="Điền KOL mặc định + bối cảnh xoay vòng + toàn bộ ảnh đã làm sạch vào form (chưa bấm Chạy)"
+                  title={isVideoNoVoice ? 'Điền ảnh trang phục đã làm sạch vào ô trang phục Video không voice bên dưới (chưa tự chạy)' : 'Điền KOL mặc định + bối cảnh xoay vòng + toàn bộ ảnh đã làm sạch vào form (chưa bấm Chạy)'}
                 >
-                  📥 Nạp ({cleanedCount}) bộ vào form
+                  {isVideoNoVoice ? `📥 Nạp (${cleanedCount}) vào trang phục video` : `📥 Nạp (${cleanedCount}) bộ vào form`}
                 </button>
                 <button
                   type="button"

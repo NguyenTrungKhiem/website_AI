@@ -26,7 +26,7 @@ function runFfmpeg(args) {
   });
 }
 
-function unescapeFbJsonUrl(raw) {
+export function unescapeFbJsonUrl(raw) {
   if (!raw) return '';
   return String(raw)
     .replace(/\\u0025/g, '%')
@@ -39,7 +39,7 @@ function unescapeFbJsonUrl(raw) {
     .trim();
 }
 
-function decodeHtmlEntities(str) {
+export function decodeHtmlEntities(str) {
   return String(str || '')
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
     .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
@@ -218,6 +218,100 @@ export function extractFbDashVideoUrls(html) {
   const out = [...progressive];
   for (const item of dashScored) {
     if (!out.includes(item.url)) out.push(item.url);
+  }
+  return out;
+}
+
+/**
+ * Bóc các URL luồng âm thanh (DASH audio/mp4 ưu tiên + progressive MP4 fallback)
+ * từ HTML/JSON trang Facebook Reel / Watch / Post.
+ */
+export function extractFbDashAudioUrls(html) {
+  const src = String(html || '');
+  if (!src) return [];
+
+  const audioScored = [];
+  const progressive = [];
+  const pushUnique = (arr, u) => {
+    const clean = stripFbByteRange(unescapeFbJsonUrl(decodeHtmlEntities(u)));
+    if (/^https?:\/\//i.test(clean) && !arr.includes(clean)) arr.push(clean);
+  };
+
+  // 1. Relay/GraphQL DASH JSON audio representations ("base_url":"..."..."mime_type":"audio/..." hoặc "audio\/...")
+  const repJsonRe = /"base_url"\s*:\s*"([^"]+)"([^}]{0,420})/g;
+  let rm;
+  while ((rm = repJsonRe.exec(src)) !== null) {
+    const ctx = rm[2] || '';
+    if (!/audio\\?\//i.test(ctx)) continue;
+    const bw = Number(ctx.match(/"bandwidth"\s*:\s*(\d+)/)?.[1] || 0);
+    const clean = stripFbByteRange(unescapeFbJsonUrl(decodeHtmlEntities(rm[1])));
+    if (/^https?:\/\//i.test(clean)) {
+      audioScored.push({ url: clean, score: bw });
+    }
+  }
+
+  // Reversed key ordering ("mime_type":"audio/..."..."base_url":"...")
+  const repJsonRevRe = /"mime_type"\s*:\s*"audio\\?\/[^"]+"([^}]{0,420})"base_url"\s*:\s*"([^"]+)"/g;
+  while ((rm = repJsonRevRe.exec(src)) !== null) {
+    const ctx = rm[1] || '';
+    const bw = Number(ctx.match(/"bandwidth"\s*:\s*(\d+)/)?.[1] || 0);
+    const clean = stripFbByteRange(unescapeFbJsonUrl(decodeHtmlEntities(rm[2])));
+    if (/^https?:\/\//i.test(clean)) {
+      audioScored.push({ url: clean, score: bw });
+    }
+  }
+
+  // 2. Embedded DASH XML manifests (<AdaptationSet contentType="audio" / mimeType="audio/...">)
+  const xmlLike = unescapeFbJsonUrl(src).replace(/\\"/g, '"');
+  const adaptRe = /<AdaptationSet\b[^>]*>([\s\S]*?)<\/AdaptationSet>/gi;
+  let am;
+  while ((am = adaptRe.exec(xmlLike)) !== null) {
+    const openTag = am[0].slice(0, am[0].indexOf('>') + 1);
+    const body = am[1] || '';
+    if (/video\//i.test(openTag) && !/audio\//i.test(openTag)) continue;
+    const isAudioAdapt = /contentType="audio"|mimeType="audio\//i.test(openTag) || /mimeType="audio\//i.test(body);
+    if (!isAudioAdapt) continue;
+    const repRe = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
+    let rp;
+    while ((rp = repRe.exec(body)) !== null) {
+      const attrs = rp[1] || '';
+      const inner = rp[2] || '';
+      const baseM = inner.match(/<BaseURL[^>]*>([^<]+)<\/BaseURL>/i);
+      if (!baseM) continue;
+      const clean = stripFbByteRange(decodeHtmlEntities(baseM[1].trim()));
+      if (!/^https?:\/\//i.test(clean)) continue;
+      const bw = Number(attrs.match(/\bbandwidth="(\d+)"/i)?.[1] || 0);
+      audioScored.push({ url: clean, score: bw });
+    }
+  }
+
+  // 3. Progressive HD/SD fallback (contains both video + audio)
+  const keys = [
+    'playable_url_quality_hd',
+    'browser_native_hd_url',
+    'progressive_url',
+    'playable_url',
+    'browser_native_sd_url',
+    'hd_src_no_ratelimit',
+    'hd_src',
+    'sd_src_no_ratelimit',
+    'sd_src',
+  ];
+  for (const k of keys) {
+    const re = new RegExp(`"${k}"\\s*:\\s*"([^"]+)"`, 'g');
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      pushUnique(progressive, m[1]);
+    }
+  }
+
+  audioScored.sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const item of audioScored) {
+    if (!out.includes(item.url)) out.push(item.url);
+  }
+  for (const u of progressive) {
+    if (!out.includes(u)) out.push(u);
   }
   return out;
 }

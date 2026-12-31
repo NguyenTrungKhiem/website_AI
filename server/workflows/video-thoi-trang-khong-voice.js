@@ -48,12 +48,26 @@ Show the EXACT SAME woman in the EXACT SAME complete outfit as image 1, photogra
 STRICT KOL/KOC BODY LOCK: Preserve 1:1 her exact natural body proportions, height, build, shoulder width, waist, hips, and thigh/arm fullness from image 1; never slim, flatten, shrink, or reshape her silhouette.
 Plain light-grey seamless studio background, soft even lighting, full body from top of head to soles of shoes, sharp focus. One single photo, no collage, no text, no watermarks.`;
 
-const FEMALE_LOOK_INTRO_PROMPT = `Photorealistic full-body women's fashion photograph, vertical 9:16.
+const HAIR_BEHIND_RULE = 'HAIR PLACEMENT (STRICT — CLEAR FRONT OUTFIT VIEW): Keep all of her hair neatly draped behind her shoulders and back (or styled neatly up/behind her shoulders) — NEVER let hair strands, locks, or waves fall forward over her collarbone, chest, neckline, straps, buttons, embroidery, or the front of the outfit so the entire front garment design remains 100% unobstructed and clearly visible.';
+
+function buildCameraMatchRule(inSceneFramingEn = '', cameraStyle = '') {
+  const parts = [String(inSceneFramingEn || '').trim(), String(cameraStyle || '').trim()].filter(Boolean);
+  if (!parts.length) return '';
+  return `CAMERA ANGLE & SUBJECT PLACEMENT MATCH (CRITICAL FOR VIDEO MATCH): Match the source video's camera height, angle, lens distance, horizontal alignment, standing spot, and body crop/scale precisely (${parts.join(' | ')}). Do NOT pull the camera farther back, change tilt, or reposition the woman in a different part of the room.`;
+}
+
+export function buildFemaleLookIntroPrompt({ inSceneFramingEn = '', cameraStyle = '' } = {}) {
+  const camRule = buildCameraMatchRule(inSceneFramingEn, cameraStyle);
+  return `Photorealistic full-body women's fashion photograph, vertical 9:16.
 Inputs, in exact order: image 1 = the woman reference (use her exact face, hair, real body proportions, and keep her exact default casual base outfit); image 2 = the empty background room/scene.
 Output ONE single natural photograph of this ONE woman (NOT a collage, NOT a turnaround sheet, NOT multiple views, no other people) standing naturally centered in the exact background scene from image 2, wearing her exact default casual base outfit from image 1.
 STRICT KOL/KOC BODY & IDENTITY LOCK: preserve 1:1 her exact face, eyes, eyebrows, nose, lips, skin tone, hairstyle, height, shoulder width, full bust volume, narrow defined waist, full rounded hips, natural thigh/arm/leg fullness, and head-to-body ratio from image 1. Never slim, flatten, shrink, bulk up, or reshape her body.
-SCENE LOCK: place her standing naturally on the floor with accurate scale relative to the furniture/room, realistic contact shadows, and matching lighting direction and color temperature. Keep the room, walls, furniture, decorations, camera angle and framing of image 2 100% unchanged.
+${HAIR_BEHIND_RULE}
+${camRule ? `${camRule}\n` : ''}SCENE LOCK: place her standing naturally on the floor with accurate scale relative to the furniture/room, realistic contact shadows, and matching lighting direction and color temperature. Keep the room, walls, furniture, decorations, camera angle and framing of image 2 100% unchanged.
 Natural poised standing pose facing the camera, gentle smile, hands relaxed. Sharp focus, no text, no logos, no watermarks.`;
+}
+
+export const FEMALE_LOOK_INTRO_PROMPT = buildFemaleLookIntroPrompt();
 
 const FEMALE_LOOK_BACK_IN_SCENE_PROMPT = `Photorealistic full-body women's fashion photo, vertical 9:16.
 Inputs: image 1 = the approved front-view photo of the woman wearing the complete outfit standing inside the target room/scene; any additional images = back view reference photo(s) of provided item(s).
@@ -100,7 +114,9 @@ export function buildLibInScenePrompt({
   startTag = null,
   introTag = null,
   productTags = [],
+  videoEngine = 'flow',
 } = {}) {
+  const isMuse = videoEngine === 'muse';
   const sec = parseFloat(duration) || 10;
   const resolvedPartIndex = Number.isInteger(partIndex)
     ? partIndex
@@ -164,6 +180,7 @@ export function buildLibInScenePrompt({
     customBeats: Array.isArray(customBeats) && customBeats.length ? customBeats : null,
     heldProductTag,
     cutBeatIndex: (!isCont && introInfo.hasHoldIntro) ? introInfo.cutBeatIndex : -1,
+    engine: isMuse ? 'muse' : 'flow',
     vars: {
       MODEL: 'the woman',
       OUTFIT: isCont ? contFrontTag : outfitFrontTag,
@@ -173,8 +190,12 @@ export function buildLibInScenePrompt({
     },
   });
 
-  const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands and fingers, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(sec)}s${hasNext ? `; it is the first frame of Part ${resolvedPartIndex + 2}` : ''}.`;
-  return [open, capLine, beats, close].filter(Boolean).join('\n');
+  const museGuard = isMuse
+    ? `\nMUSE REALISM, BODY & CONTINUITY LOCK: Follow every beat's exact transition type (Hard jump cut vs Continuous smooth motion), camera framing, left/right hand placement, gaze, and calm unhurried pacing. Strictly preserve 1:1 the exact real body proportions (full bust volume, narrow waist, full rounded hips, natural thigh/arm fullness, shoulders, and head-to-body ratio) of the woman in the reference image in every single frame — never slim, flatten, compress, shrink, elongate, or reshape her body. Keep solid fabrics completely clean and true to the outfit reference (never invent extra prints, patterns, or lace). Never add artificial powder clouds, smoke, dust, or sparkles.${isCont && motion?.seamNotes ? ` Seam continuity from previous part: ${motion.seamNotes}` : ''}\nFACIAL ACTING & ANTI-FROZEN-FACE LOCK: Keep her facial expressions genuinely alive and matched to each action — candid focused concentration with relaxed lips when performing hands-on tasks (zipping, hair pinning, makeup, bracelet fastening, looking down), transitioning naturally into warm eye contact, subtle Duchenne eye-crinkle smiles, gentle head tilts, and natural eye blinks ONLY during camera-facing pose reveals; NEVER hold a frozen mannequin stare or repetitive static grin across the clip.`
+    : '';
+
+  const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands and fingers, ${!isMuse ? 'natural living facial expressions matching each action with subtle eye blinks (never a frozen static smile), ' : ''}${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(sec)}s${hasNext ? `; it is the first frame of Part ${resolvedPartIndex + 2}` : ''}.`;
+  return [open, capLine, beats, museGuard, close].filter(Boolean).join('\n');
 }
 
 /**
@@ -182,7 +203,7 @@ export function buildLibInScenePrompt({
  * - `fromInSceneAnchor = true`: chỉnh sửa trực tiếp từ Ảnh Neo (`image 1` = KOL đã đứng trong bối cảnh) -> giữ nguyên mặt, dáng, căn phòng 100%, chỉ thay đồ.
  * - `hasSceneBg = true`: ghép thẳng nhân vật đứng sẵn trong bối cảnh gốc (`image N` = nền sạch).
  */
-export function buildFemaleLookPrompt({ items = {}, style = '', hasBag = false, hasSceneBg = false, fromInSceneAnchor = false } = {}) {
+export function buildFemaleLookPrompt({ items = {}, style = '', hasBag = false, hasSceneBg = false, fromInSceneAnchor = false, inSceneFramingEn = '', cameraStyle = '' } = {}) {
   const presentSlots = SLOT_ORDER.filter((k) => items?.[k]);
   const slotLabels = Object.fromEntries(MODEL_OUTFIT_SLOTS.female.map((s) => [s.key, s.label]));
   const inputLines = [
@@ -251,6 +272,8 @@ Output ONE single photo of this woman (not a collage, not multiple views, no oth
 
 BODY & STATURE — STRICT 1:1 BODY-PROPORTION LOCK: preserve her exact natural body shape and hourglass proportions from image 1 faithfully — keep her exact full bust volume, narrow defined waist, full rounded hips, natural thigh/arm/leg fullness, shoulder width, and head-to-body ratio. Do NOT slim, flatten, shrink, bulk up, elongate, or reshape her into a generic skinny model.
 IDENTITY: her face, eyes, eyebrows, nose, lips, skin tone, and hairstyle match image 1 exactly.
+${HAIR_BEHIND_RULE}
+${(hasSceneBg && !fromInSceneAnchor) ? `${buildCameraMatchRule(inSceneFramingEn, cameraStyle)}${(inSceneFramingEn || cameraStyle) ? '\n' : ''}` : ''}
 
 GIVEN GARMENTS (reproduce 100% faithfully):
 ${garmentLines.join('\n')}
@@ -705,10 +728,13 @@ function libSplitPlanForRun(run) {
   }
   const wantAutoSplit = run?.options?.autoSplitParts !== false;
   if (wantAutoSplit) {
+    const isMuse = run?.options?.videoEngine === 'muse';
     return splitMotionIntoParts(snap, {
-      maxPartSec: 10,
+      engine: isMuse ? 'muse' : 'flow',
+      maxPartSec: isMuse ? 12 : 10,
       maxParts: 3,
       allowedSec: allowedPartSecsForRun(run),
+      minBeatSec: 1.2,
     });
   }
   const own = ['15s', '10s'];
@@ -1176,10 +1202,12 @@ export default {
         const bgPath = ctx.stages?.background?.path || ctx.assetPath(ctx.inputs.background);
         if (!modelPath) throw new Error('Ảnh KOL/KOC không còn trong thư viện');
         if (!bgPath) throw new Error('Ảnh bối cảnh không còn trong thư viện');
+        const motion = motionOf(ctx.run);
+        const snap = ctx.run.inputs?.motionSnapshot || resolveLibSnap(ctx.run) || motion;
         const job = ctx.ensureJob('look_intro:0', {
           type: 'image',
           imagePaths: [modelPath, bgPath],
-          template: FEMALE_LOOK_INTRO_PROMPT,
+          template: buildFemaleLookIntroPrompt({ inSceneFramingEn: snap?.inSceneFramingEn || '', cameraStyle: snap?.cameraStyle || '' }),
           videoLabel: `Ảnh Neo KOL mặc đồ mặc định trong bối cảnh (0 credit) – ${ctx.assetName(ctx.inputs.model)}`,
           meta: { aspectRatio: '9:16', imageQuality: '2K', kind: 'lookbook', stage: 'look-intro' },
         });
@@ -1219,6 +1247,8 @@ export default {
               hasBag: Boolean(motion.hasBag),
               fromInSceneAnchor: Boolean(anchorPath),
               hasSceneBg: !anchorPath && Boolean(bgPath),
+              inSceneFramingEn: (ctx.run.inputs?.motionSnapshot || resolveLibSnap(ctx.run) || motion)?.inSceneFramingEn || '',
+              cameraStyle: (ctx.run.inputs?.motionSnapshot || resolveLibSnap(ctx.run) || motion)?.cameraStyle || '',
             }),
             videoLabel: `Bộ #${i + 1} – ảnh Look trong bối cảnh (0 credit) – ${ctx.assetName(ctx.inputs.model)}`,
             meta: { aspectRatio: '9:16', imageQuality: '2K', kind: 'lookbook', outfitIndex: i },
@@ -1317,6 +1347,7 @@ export default {
           }
           if (ctx.state.garmentDescs?.key === key && ctx.state.garmentDescs.top) descs = ctx.state.garmentDescs;
         }
+        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const template = isLibLookRun(ctx.run)
           ? buildLibInScenePrompt({
               motion: ctx.run.inputs.motionSnapshot || motion,
@@ -1331,6 +1362,7 @@ export default {
               customBeats: splitPlan?.parts[0]?.beats || null,
               introTag: tags.p1.intro || null,
               productTags: tags.p1.products || [],
+              videoEngine,
             })
           : single
             ? buildSinglePrompt({ motion, prompt: (k) => ctx.prompt(k), outfits, tags, duration, captionMode, variant: ctx.run.options.bottomType, shorts: ctx.run.options.shortsColor, descs })
@@ -1342,7 +1374,6 @@ export default {
         ctx.state.codes = named.map(tagOf);
         ctx.state.captionMode = captionMode;
         ctx.state.part1Prompt = template;
-        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const job = ctx.ensureJob('video:part1', {
           type: 'video',
           imagePaths: images.p1,
@@ -1431,6 +1462,7 @@ export default {
         const splitPlan = isLibLookRun(ctx.run) ? libSplitPlanForRun(ctx.run) : null;
         const part2Dur = splitPlan?.parts[1]?.duration || (setParts ? setParts.durations[1] : '10s');
         const partCount = splitPlan ? splitPlan.partCount : 2;
+        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const built = isLibLookRun(ctx.run)
           ? {
               part2: buildLibInScenePrompt({
@@ -1445,6 +1477,7 @@ export default {
                 partCount,
                 customBeats: splitPlan?.parts[1]?.beats || null,
                 startTag: tags.p2.start,
+                videoEngine,
               }),
               ranges: null,
             }
@@ -1454,7 +1487,6 @@ export default {
         ctx.state.part2Prompt = built.part2;
         ctx.state.ranges = built.ranges || null;
         const named = motion.set ? outfits.slice(0, 1) : outfits.slice(1).length ? outfits.slice(1) : outfits;
-        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const job = ctx.ensureJob('video:part2', {
           type: 'video',
           imagePaths: images.p2,
@@ -1528,6 +1560,7 @@ export default {
         const splitPlan = libSplitPlanForRun(ctx.run);
         const part3Dur = splitPlan?.parts[2]?.duration || '10s';
         const partCount = splitPlan?.partCount || 3;
+        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const part3Prompt = buildLibInScenePrompt({
           motion: ctx.run.inputs.motionSnapshot || motion,
           outfits,
@@ -1540,10 +1573,10 @@ export default {
           partCount,
           customBeats: splitPlan?.parts[2]?.beats || null,
           startTag: tags.p2.start,
+          videoEngine,
         });
         ctx.state.part3Prompt = part3Prompt;
         const named = outfits.slice(1).length ? outfits.slice(1) : outfits;
-        const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
         const job = ctx.ensureJob('video:part3', {
           type: 'video',
           imagePaths: images.p3 || images.p2,

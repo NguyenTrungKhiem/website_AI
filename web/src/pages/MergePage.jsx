@@ -376,6 +376,7 @@ export default function MergePage({ state, refresh, go, handoff }) {
                   </a>
                 )}
                 {m.status === 'done' && <button className="primary small-btn" onClick={() => go('publish', [m.id])}>🚀 Đăng video</button>}
+                {m.status === 'done' && <button className="small-btn" onClick={() => go('audio', { kind: 'merge', id: m.id })}>🎵 Ghép nhạc</button>}
                 <a onClick={() => { setSeq(m.jobIds); setAudioId(m.audioId); window.scrollTo(0, 0); }}>Ghép lại</a>
                 <span className="grow" />
                 <ConfirmButton link className="" armedText="Bấm lần nữa để xoá" onConfirm={() => run(async () => { await api.deleteMerge(m.id); setSelected((s) => s.filter((x) => x !== m.id)); await refresh(); })}>Xoá</ConfirmButton>
@@ -392,6 +393,9 @@ export default function MergePage({ state, refresh, go, handoff }) {
         initialAudioId={editorAudioId || audio?.id || ''}
         refresh={refresh}
         onCreated={(created) => setAudioId(created.id)}
+        merges={state.merges.filter((m) => m.status === 'done' && m.url)}
+        jobs={done}
+        go={go}
       />
     </section>
   );

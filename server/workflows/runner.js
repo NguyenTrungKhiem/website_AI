@@ -9,6 +9,7 @@ import { WORKFLOWS } from './index.js';
 import { runHasProducts, productInputsOf, productItemsOf, codedImagesOf, badgePrefsOf, defaultBrandLogoPrefs } from '../productExport.js';
 import { runExportFolderPath, syncRunExportFolder } from '../exportFolder.js';
 import { commitBackgroundUsage } from '../lookbookAutoSetup.js';
+import { getVideoMotion, snapshotVideoMotion } from '../videoMotions.js';
 import fs from 'node:fs';
 
 export function createRun({ workflowId, sourceId, clipIds = [], inputs = {}, clipInputs = {}, options = {}, prompts = {} }) {
@@ -460,6 +461,87 @@ export function resyncRunAudio(run, syncOffsetMs = 0) {
   return run;
 }
 
+/**
+ * Kéo bản phân tích & kế hoạch chia hồi (`partPlan`) mới nhất từ Kho Chuyển Động vào run đang chạy/chờ,
+ * dựng lại các job video phân cảnh chưa xong (`waiting_manual` / `queued` / `failed`)
+ * mà KHÔNG tạo lại ảnh nền / ảnh Look / ảnh xem trước đã xong.
+ */
+export async function syncRunMotion(run) {
+  const key = run?.options?.motion;
+  if (typeof key !== 'string' || !key.startsWith('lib:')) {
+    throw new Error('Lần chạy này không dùng chuyển động từ Kho Chuyển Động.');
+  }
+  const motionId = key.slice(4);
+  const live = getVideoMotion(motionId);
+  if (!live) {
+    throw new Error(`Không tìm thấy chuyển động "${motionId}" trong kho.`);
+  }
+  if (live.analysisStatus !== 'done') {
+    throw new Error('Chuyển động trong kho chưa phân tích xong.');
+  }
+
+  run.inputs = run.inputs || {};
+  run.inputs.motionSnapshot = snapshotVideoMotion(live);
+
+  const wf = WORKFLOWS[run.workflow];
+  const jobsMap = (run.stages._jobs ||= {});
+  const rebuiltStages = [];
+  let earliestStageIdx = Infinity;
+
+  for (const s of wf?.sceneJobs || []) {
+    const stageId = s.key.includes(':') ? s.key.split(':')[1] : s.key;
+    const jId = jobsMap[s.key];
+    const jIdx = jId ? db.jobs.findIndex((x) => x.id === jId) : -1;
+    const j = jIdx >= 0 ? db.jobs[jIdx] : null;
+    if (!j || j.status !== 'done') {
+      const hadStage = Boolean(j || (run.stages[stageId] && run.stages[stageId].status !== 'skipped'));
+      if (j) {
+        if (j.status === 'running') {
+          cancelJob(j.id, 'Cập nhật phân tích chuyển động mới nhất');
+        } else if (!j.outputPath && (!j.attempts?.length || j.attempts.every((a) => !a.outputPath))) {
+          db.jobs.splice(jIdx, 1);
+        }
+        delete jobsMap[s.key];
+      }
+      if (hadStage) {
+        run.stages[stageId] = { status: 'pending' };
+        const qaKey = `qa_${stageId}`;
+        if (run.stages[qaKey]) run.stages[qaKey] = { status: 'pending' };
+        rebuiltStages.push(stageId);
+        const stIdx = wf.stages.findIndex((st) => st.id === stageId);
+        if (stIdx >= 0 && stIdx < earliestStageIdx) earliestStageIdx = stIdx;
+      }
+    }
+  }
+
+  if (run.workflow === 'video-thoi-trang-khong-voice-nam' && rebuiltStages.includes('scene1') && run.stages.motion_prompt) {
+    run.stages.motion_prompt = { status: 'pending' };
+  }
+
+  if (Number.isFinite(earliestStageIdx)) {
+    for (let i = earliestStageIdx + 1; i < wf.stages.length; i++) {
+      const stId = wf.stages[i].id;
+      const cur = run.stages[stId];
+      if (!cur) continue;
+      if (stId.startsWith('last_frame') || stId === 'merge' || stId.startsWith('qa_') || cur.status !== 'done') {
+        run.stages[stId] = { status: 'pending' };
+      }
+    }
+  }
+
+  if (rebuiltStages.length > 0 && (run.status === 'failed' || run.status === 'done')) {
+    run.status = 'running';
+    run.error = null;
+    run.finishedAt = null;
+  }
+
+  save();
+  if (run.status === 'running') {
+    await advance(run);
+  }
+  return { run, rebuiltStages, motionId };
+}
+
 // Gọi khi 1 job của quy trình đổi kết quả (xong sau khi thử lại, chọn lần tạo khác, xoá lần tạo)
 export function touchJob(jobId) {
   const job = db.jobs.find((j) => j.id === jobId);
@@ -719,6 +801,22 @@ export function viewRun(run) {
     })(),
     reviewNote: wf?.reviewNote || null, // câu nhắc khi lần chạy dừng chờ duyệt
     resumeLabel: wf?.resumeLabel || null, // chữ trên nút Tiếp tục khi đang dừng chờ duyệt
+    ...(() => {
+      const motionLibId = typeof run.options?.motion === 'string' && run.options.motion.startsWith('lib:')
+        ? run.options.motion.slice(4)
+        : null;
+      const liveMotion = motionLibId ? getVideoMotion(motionLibId) : null;
+      const snap = run.inputs?.motionSnapshot || null;
+      const motionOutdated = Boolean(
+        liveMotion
+        && liveMotion.analysisStatus === 'done'
+        && (
+          (liveMotion.updatedAt || 0) > (snap?.updatedAt || snap?.refinedAt || 0)
+          || JSON.stringify(liveMotion.partPlan || null) !== JSON.stringify(snap?.partPlan || null)
+        ),
+      );
+      return { motionLibId, motionOutdated };
+    })(),
     partQa: Object.fromEntries(
       Object.entries(run.stages || {})
         .filter(([k, st]) => k.startsWith('qa_') && st && typeof st === 'object')

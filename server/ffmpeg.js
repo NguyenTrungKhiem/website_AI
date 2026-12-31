@@ -67,6 +67,119 @@ export function extractAudio(src, dest) {
   return run(ffmpegPath, ['-y', '-i', src, '-vn', '-c:a', 'aac', '-b:a', '192k', dest]);
 }
 
+// Chuẩn hoá / tách toàn bộ âm thanh ra file .mp3 (192k, 44.1kHz, stereo)
+export function extractAudioMp3(src, dest) {
+  return run(ffmpegPath, [
+    '-y', '-i', src,
+    '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+    dest,
+  ]);
+}
+
+/**
+ * Ghép âm thanh vào video siêu tốc bằng `-c:v copy` (giữ nguyên 100% chất lượng hình ảnh, ~1s).
+ * mode: 'replace' (thay toàn bộ tiếng gốc) | 'mix' (trộn thêm với tiếng gốc).
+ */
+export async function attachAudioToVideo({
+  videoPath,
+  audioPath,
+  dest,
+  audioStartSec = 0,
+  audioEndSec = null,
+  mode = 'replace',
+  musicVolume = 1,
+  originalVolume = 1,
+  loopIfShorter = true,
+  fadeInSec = 0,
+  fadeOutSec = 1.5,
+}) {
+  if (!videoPath || !fs.existsSync(videoPath)) {
+    throw new Error('Không tìm thấy file video nguồn');
+  }
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    throw new Error('Không tìm thấy file âm thanh');
+  }
+
+  const vMeta = await probe(videoPath);
+  if (!vMeta?.duration || vMeta.duration < 0.1) {
+    throw new Error('Video nguồn không hợp lệ hoặc thời lượng quá ngắn');
+  }
+  const aMeta = await probe(audioPath);
+  if (!aMeta?.hasAudio || !aMeta?.duration || aMeta.duration < 0.1) {
+    throw new Error('File âm thanh không hợp lệ hoặc không có luồng tiếng');
+  }
+
+  const videoDur = vMeta.duration;
+  const audioDur = aMeta.duration;
+
+  let startSec = Math.max(0, Number(audioStartSec) || 0);
+  if (startSec >= audioDur - 0.1) startSec = 0;
+
+  const endSec = audioEndSec != null && Number(audioEndSec) > startSec + 0.1
+    ? Math.min(Number(audioEndSec), audioDur)
+    : null;
+  const effectiveAudioDur = (endSec != null ? endSec : audioDur) - startSec;
+
+  const mVol = Math.max(0, Math.min(3, Number(musicVolume ?? 1)));
+  const oVol = Math.max(0, Math.min(3, Number(originalVolume ?? 1)));
+  const fadeIn = Math.max(0, Math.min(Number(fadeInSec) || 0, videoDur / 3));
+  const fadeOut = Math.max(0, Math.min(Number(fadeOutSec) || 0, videoDur / 2));
+
+  const trimPart = endSec != null
+    ? `atrim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)}`
+    : `atrim=start=${startSec.toFixed(3)}`;
+
+  const shouldLoop = loopIfShorter !== false && effectiveAudioDur < videoDur - 0.05;
+  let musicChain = `[1:a]${trimPart},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo`;
+  if (shouldLoop) {
+    musicChain += `,aloop=loop=-1:size=2000000000`;
+  }
+  musicChain += `,atrim=start=0:end=${videoDur.toFixed(3)},asetpts=PTS-STARTPTS`;
+
+  if (Math.abs(mVol - 1) > 0.001) {
+    musicChain += `,volume=${mVol.toFixed(3)}`;
+  }
+  if (fadeIn > 0.05) {
+    musicChain += `,afade=t=in:st=0:d=${fadeIn.toFixed(3)}`;
+  }
+  if (fadeOut > 0.05) {
+    const musicLen = shouldLoop ? videoDur : Math.min(effectiveAudioDur, videoDur);
+    const foDur = Math.min(fadeOut, musicLen / 2);
+    if (foDur > 0.05) {
+      const foStart = Math.max(0, musicLen - foDur);
+      musicChain += `,afade=t=out:st=${foStart.toFixed(3)}:d=${foDur.toFixed(3)}`;
+    }
+  }
+  // Đệm im lặng khi nhạc ngắn hơn video và không lặp -> giữ trọn độ dài video gốc
+  musicChain += `,apad=whole_dur=${videoDur.toFixed(3)},atrim=start=0:end=${videoDur.toFixed(3)}[music]`;
+
+  const args = ['-y', '-i', videoPath, '-i', audioPath];
+  const filters = [musicChain];
+  let outAudioMap = '[music]';
+
+  if (mode === 'mix' && vMeta.hasAudio) {
+    filters.push(`[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${oVol.toFixed(3)},asetpts=PTS-STARTPTS[orig]`);
+    filters.push(`[orig][music]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]`);
+    outAudioMap = '[aout]';
+  }
+
+  args.push(
+    '-filter_complex', filters.join(';'),
+    '-map', '0:v:0',
+    '-map', outAudioMap,
+    '-c:v', 'copy',
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-ar', '44100',
+    '-ac', '2',
+    '-movflags', '+faststart',
+    dest,
+  );
+
+  await run(ffmpegPath, args);
+  return probe(dest);
+}
+
 /**
  * Cắt chính xác một lát âm thanh [startSec, startSec + durationSec) thành MP3 nhỏ gọn để gửi AI phân tích.
  * Đặt -i trước -ss để cắt chính xác từng mili-giây theo đồng hồ chuẩn 0.0 -> durationSec.

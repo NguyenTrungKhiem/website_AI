@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { db, save, DIRS, DATA_DIR, newId, mediaUrl, updateSettings } from './db.js';
-import { probe, cutClip, thumbnail, imageThumb, splitRanges, extractAudio, filmstrip, removeWatermarkVideo, cropImage, concatRanges, concatAudioSegments } from './ffmpeg.js';
+import { probe, cutClip, thumbnail, imageThumb, splitRanges, extractAudio, extractAudioMp3, attachAudioToVideo, filmstrip, removeWatermarkVideo, cropImage, concatRanges, concatAudioSegments } from './ffmpeg.js';
+import { getYtDlpStatus, ensureYtDlp, extractAudioFromUrl, extractAudioUrlsFromText } from './audioExtractor.js';
 import { cleanGeminiWatermarkImage } from './geminiWatermark.js';
 import {
   createJob,
@@ -41,7 +42,7 @@ import { captionModeOf, cleanCaptionText } from './caption.js';
 import { writeExercisePrompt, GYM_BASE_PROMPT, GYM_REWRITE_PROMPT } from './workflows/video-tap-gym.js';
 import { lookPreviewSpec } from './workflows/video-thoi-trang-khong-voice-nam.js';
 import { createSplitJobs, onSplitJobSettled } from './setSplit.js';
-import { createRun, resumeRun, cancelRun, deleteRun, advanceAll, viewRun, replaceClipVideos, touchJob, importFlowVideoToRun, resyncRun, resyncRunAudio } from './workflows/runner.js';
+import { createRun, resumeRun, cancelRun, deleteRun, advanceAll, viewRun, replaceClipVideos, touchJob, importFlowVideoToRun, resyncRun, resyncRunAudio, syncRunMotion } from './workflows/runner.js';
 import { buildProductRows, saveRunProducts, buildWorkbook, exportFilename, frameSizeOf, suggestProductCode, runHasProducts, productInputsOf, productMetaOf, badgePrefsOf, defaultBrandLogoPrefs, codedImagesOf, ensureCodedImages } from './productExport.js';
 import { syncRunExportFolder } from './exportFolder.js';
 import { createZipBuffer } from './zipPack.js';
@@ -83,6 +84,7 @@ import {
   requestReanalyzeMotion,
   updateVideoMotion,
   deleteVideoMotion,
+  previewMusePrompt,
 } from './videoMotions.js';
 import { chatgptWebStatus, showChatgptWindow, closeChatgptBrowser, DEFAULT_CHATGPT_WEB_URL } from './chatgptWeb.js';
 import { museWebStatus, showMuseWindow, closeMuseBrowser, inspectMuseDom, validateMuseVideoProbe, DEFAULT_MUSE_WEB_URL } from './museWeb.js';
@@ -501,17 +503,278 @@ app.post('/api/sources/:id/extract-audio', wrap(async (req, res) => {
   res.json(await extractSourceAudio(src));
 }));
 
-// ---------- Âm thanh: đã tách hoặc tải lên (nhạc ngoài, sau này là nhạc Suno) ----------
+// Giải mã tên file UTF-8 bị trình duyệt/multer gửi nhầm dưới dạng Latin-1 (tránh lỗi mojibake tiếng Việt)
+function decodeUploadName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'audio';
+  if (/[ÃÂÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäå]/.test(s)) {
+    try {
+      const decoded = Buffer.from(s, 'latin1').toString('utf8');
+      if (decoded && !decoded.includes('\uFFFD')) return decoded;
+    } catch {}
+  }
+  return s;
+}
+
+// ---------- Âm thanh: đã tách, tải lên, bóc từ YouTube/TikTok/FB hoặc ghép vào video ----------
+app.get('/api/audios/extractor-status', wrap(async (_req, res) => {
+  res.json({
+    ytDlp: await getYtDlpStatus(),
+    fb: fbBrowserStatus(),
+  });
+}));
+
+app.post('/api/audios/update-ytdlp', wrap(async (_req, res) => {
+  const status = await ensureYtDlp({ forceUpdate: true });
+  res.json({ ok: true, ytDlp: status });
+}));
+
+// Bóc tách âm thanh từ 1 hoặc nhiều link YouTube / TikTok / Facebook
+// body: { url?: string, urls?: string[] | string, customName?: string }
+app.post('/api/audios/extract-url', wrap(async (req, res) => {
+  const { url, urls, customName = '' } = req.body || {};
+  const rawInput = Array.isArray(urls) ? urls.join('\n') : String(urls || url || '');
+  const list = extractAudioUrlsFromText(rawInput);
+  if (!list.length) {
+    throw new Error('Không tìm thấy link YouTube, TikTok hoặc Facebook hợp lệ.');
+  }
+  if (list.length > 10) {
+    throw new Error('Tối đa 10 link mỗi lần bóc tách.');
+  }
+
+  const items = [];
+  const errors = [];
+  for (const link of list) {
+    try {
+      const audio = await extractAudioFromUrl(link, {
+        customName: list.length === 1 ? customName : '',
+      });
+      db.audios.unshift(audio);
+      save();
+      items.push({ ...audio, url: mediaUrl(audio.path) });
+    } catch (e) {
+      errors.push({ url: link, error: e.message || String(e) });
+    }
+  }
+
+  if (items.length === 0 && errors.length > 0) {
+    return res.status(400).json({ error: errors[0].error, items, errors });
+  }
+  res.json({ ok: true, items, errors });
+}));
+
 app.post('/api/audios', upload.single('file'), wrap(async (req, res) => {
+  if (!req.file) throw new Error('Chưa chọn file âm thanh hoặc video');
   const id = newId();
-  const dest = path.join(DIRS.audio, id + path.extname(req.file.filename));
-  fs.renameSync(req.file.path, dest);
-  const meta = await probe(dest);
-  if (!meta.hasAudio) { rm(dest); throw new Error('File không có âm thanh'); }
-  const audio = { id, sourceId: null, name: req.file.originalname, path: dest, duration: meta.duration, createdAt: Date.now() };
+  const origName = decodeUploadName(req.file.originalname);
+  const ext = path.extname(req.file.filename).toLowerCase();
+  const tmpPath = req.file.path;
+  let dest = path.join(DIRS.audio, id + (ext || '.mp3'));
+  let meta;
+  try {
+    meta = await probe(tmpPath);
+    if (!meta.hasAudio) {
+      rm(tmpPath);
+      throw new Error('File không có âm thanh');
+    }
+    const isVideo = (meta.width > 0 && meta.height > 0) || ['.mp4', '.mov', '.webm', '.mkv', '.avi'].includes(ext);
+    if (isVideo || !['.mp3', '.m4a', '.wav', '.aac', '.ogg'].includes(ext)) {
+      dest = path.join(DIRS.audio, `${id}.mp3`);
+      await extractAudioMp3(tmpPath, dest);
+      rm(tmpPath);
+      meta = await probe(dest);
+    } else {
+      fs.renameSync(tmpPath, dest);
+    }
+  } catch (e) {
+    rm(tmpPath);
+    throw e;
+  }
+  const cleanName = isVideoExt(origName) ? `${path.parse(origName).name} (âm thanh)` : origName;
+  const audio = {
+    id,
+    sourceId: null,
+    name: cleanName,
+    path: dest,
+    duration: meta.duration,
+    platform: 'upload',
+    createdAt: Date.now(),
+  };
   db.audios.unshift(audio);
   save();
-  res.json(audio);
+  res.json({ ...audio, url: mediaUrl(audio.path) });
+}));
+
+function isVideoExt(filename) {
+  return ['.mp4', '.mov', '.webm', '.mkv', '.avi'].includes(path.extname(String(filename || '')).toLowerCase());
+}
+
+// Đổi tên âm thanh trong kho
+app.patch('/api/audios/:id', wrap(async (req, res) => {
+  const a = db.audios.find((x) => x.id === req.params.id);
+  if (!a) throw new Error('Không tìm thấy file âm thanh');
+  const nextName = String(req.body?.name || '').trim();
+  if (!nextName) throw new Error('Tên âm thanh không được để trống');
+  a.name = nextName.slice(0, 160);
+  save();
+  res.json({ ...a, url: mediaUrl(a.path) });
+}));
+
+// Ghép âm thanh vào 1 video hoàn chỉnh (-c:v copy siêu tốc) và lưu vào db.merges
+async function runAttachAudioToMerge({
+  videoPath,
+  videoName,
+  videoKind,
+  videoId = null,
+  audioId,
+  audioStartSec = 0,
+  audioEndSec = null,
+  mode = 'replace',
+  musicVolume = 1,
+  originalVolume = 1,
+  loopIfShorter = true,
+  fadeInSec = 0,
+  fadeOutSec = 1.5,
+  name = '',
+}) {
+  if (!videoPath || !fs.existsSync(videoPath)) {
+    throw new Error('Không tìm thấy file video nguồn');
+  }
+  const audio = db.audios.find((a) => a.id === audioId);
+  if (!audio || !fs.existsSync(audio.path)) {
+    throw new Error('Không tìm thấy file âm thanh trong kho');
+  }
+
+  const effectiveMode = mode === 'mix' ? 'mix' : 'replace';
+  const id = newId();
+  const dest = path.join(DIRS.merged, `${id}.mp4`);
+  const thumbPath = path.join(DIRS.merged, `${id}.jpg`);
+  const meta = await attachAudioToVideo({
+    videoPath,
+    audioPath: audio.path,
+    dest,
+    audioStartSec: Number(audioStartSec) || 0,
+    audioEndSec: audioEndSec != null && audioEndSec !== '' ? Number(audioEndSec) : null,
+    mode: effectiveMode,
+    musicVolume: musicVolume != null && musicVolume !== '' ? Number(musicVolume) : 1,
+    originalVolume: originalVolume != null && originalVolume !== '' ? Number(originalVolume) : 1,
+    loopIfShorter: loopIfShorter !== false && loopIfShorter !== '0' && loopIfShorter !== 'false',
+    fadeInSec: Number(fadeInSec) || 0,
+    fadeOutSec: fadeOutSec != null && fadeOutSec !== '' ? Number(fadeOutSec) : 1.5,
+  });
+  await thumbnail(dest, thumbPath).catch(() => {});
+
+  const defaultName = `${videoName || 'Video'} + ${audio.name}`.slice(0, 140);
+  const merge = {
+    id,
+    name: String(name || '').trim() || defaultName,
+    jobIds: videoKind === 'job' && videoId ? [videoId] : [],
+    sourceVideoKind: videoKind,
+    sourceVideoId: videoId || null,
+    audioId: audio.id,
+    audioName: audio.name,
+    audioMode: 'continuous',
+    audioMixMode: effectiveMode,
+    offset: Number(audioStartSec) || 0,
+    delayMs: 0,
+    runId: null,
+    watermarkMode: 'off',
+    watermarkRemoved: false,
+    keepOriginalAudio: effectiveMode === 'mix',
+    status: 'done',
+    error: null,
+    outputPath: dest,
+    thumbPath,
+    duration: meta.duration,
+    createdAt: Date.now(),
+    finishedAt: Date.now(),
+  };
+  db.merges.unshift(merge);
+  save();
+  return { ...merge, url: mediaUrl(merge.outputPath), thumbUrl: mediaUrl(merge.thumbPath) };
+}
+
+app.post('/api/audios/attach', wrap(async (req, res) => {
+  const {
+    videoKind = 'merge',
+    videoId,
+    audioId,
+    audioStartSec = 0,
+    audioEndSec = null,
+    mode = 'replace',
+    musicVolume = 1,
+    originalVolume = 1,
+    loopIfShorter = true,
+    fadeInSec = 0,
+    fadeOutSec = 1.5,
+    name = '',
+  } = req.body || {};
+
+  let videoPath = null;
+  let videoName = 'Video';
+  if (videoKind === 'merge') {
+    const m = db.merges.find((x) => x.id === videoId);
+    if (!m || m.status !== 'done' || !m.outputPath) throw new Error('Không tìm thấy video đã ghép');
+    videoPath = m.outputPath;
+    videoName = m.name || 'Video đã ghép';
+  } else if (videoKind === 'job') {
+    const j = db.jobs.find((x) => x.id === videoId);
+    if (!j || j.status !== 'done' || !j.outputPath) throw new Error('Không tìm thấy video lẻ');
+    videoPath = j.outputPath;
+    videoName = j.videoLabel || 'Video';
+  } else {
+    throw new Error('Loại video nguồn không hợp lệ');
+  }
+
+  const out = await runAttachAudioToMerge({
+    videoPath,
+    videoName,
+    videoKind,
+    videoId,
+    audioId,
+    audioStartSec,
+    audioEndSec,
+    mode,
+    musicVolume,
+    originalVolume,
+    loopIfShorter,
+    fadeInSec,
+    fadeOutSec,
+    name,
+  });
+  res.json(out);
+}));
+
+app.post('/api/audios/attach-upload', upload.single('file'), wrap(async (req, res) => {
+  if (!req.file) throw new Error('Chưa chọn file video tải lên');
+  const tmpPath = req.file.path;
+  try {
+    const vMeta = await probe(tmpPath);
+    if (!vMeta?.width || !vMeta?.height) {
+      throw new Error('File tải lên không phải video hợp lệ');
+    }
+    const origName = decodeUploadName(req.file.originalname);
+    const b = req.body || {};
+    const out = await runAttachAudioToMerge({
+      videoPath: tmpPath,
+      videoName: path.parse(origName).name,
+      videoKind: 'upload',
+      videoId: null,
+      audioId: b.audioId,
+      audioStartSec: b.audioStartSec,
+      audioEndSec: b.audioEndSec,
+      mode: b.mode,
+      musicVolume: b.musicVolume,
+      originalVolume: b.originalVolume,
+      loopIfShorter: b.loopIfShorter,
+      fadeInSec: b.fadeInSec,
+      fadeOutSec: b.fadeOutSec,
+      name: b.name,
+    });
+    res.json(out);
+  } finally {
+    rm(tmpPath);
+  }
 }));
 
 // Cắt bỏ dạo đầu / cắt nhiều đoạn / ghép nhiều file nhạc thành 1 file MP3 mới trong thư viện
@@ -1923,6 +2186,7 @@ app.post('/api/video-motions/import', wrap(async (req, res) => {
     urls: Array.isArray(req.body?.urls) ? req.body.urls : (req.body?.url ? [req.body.url] : []),
     rawText: req.body?.rawText || '',
     gender: req.body?.gender === 'male' ? 'male' : 'female',
+    analyzer: req.body?.analyzer === 'chatgpt' ? 'chatgpt' : 'antigravity',
   });
   res.json(out);
 }));
@@ -1934,6 +2198,7 @@ app.post('/api/video-motions/upload', upload.single('file'), wrap(async (req, re
       originalName: req.file.originalname || 'video.mp4',
       gender: req.body?.gender === 'male' ? 'male' : 'female',
       sourceUrl: req.body?.sourceUrl || '',
+      analyzer: req.body?.analyzer === 'chatgpt' ? 'chatgpt' : 'antigravity',
     });
     res.json({ ok: true, motion });
   } finally {
@@ -1942,6 +2207,9 @@ app.post('/api/video-motions/upload', upload.single('file'), wrap(async (req, re
 }));
 app.post('/api/video-motions/:id/reanalyze', wrap(async (req, res) => {
   res.json({ ok: true, motion: requestReanalyzeMotion(req.params.id) });
+}));
+app.get('/api/video-motions/:id/muse-preview', wrap(async (req, res) => {
+  res.json({ ok: true, ...previewMusePrompt(req.params.id) });
 }));
 app.post('/api/video-motions/:id/manual-json', wrap(async (req, res) => {
   const motion = await applyMotionAnalysisResult(req.params.id, {
@@ -1955,7 +2223,7 @@ app.post('/api/video-motions/:id/recut-bg', wrap(async (req, res) => {
   res.json({ ok: true, motion });
 }));
 app.patch('/api/video-motions/:id', wrap(async (req, res) => {
-  res.json({ ok: true, motion: updateVideoMotion(req.params.id, req.body || {}) });
+  res.json({ ok: true, motion: await updateVideoMotion(req.params.id, req.body || {}) });
 }));
 app.delete('/api/video-motions/:id', wrap(async (req, res) => {
   res.json(deleteVideoMotion(req.params.id));
@@ -2462,6 +2730,10 @@ app.post('/api/runs/:id/cancel', wrap(async (req, res) => res.json(viewRun(cance
 app.post('/api/runs/:id/resync-audio', wrap(async (req, res) => {
   const run = findRun(req.params.id);
   res.json(viewRun(resyncRunAudio(run, req.body?.syncOffsetMs ?? 0)));
+}));
+app.post('/api/runs/:id/sync-motion', wrap(async (req, res) => {
+  const result = await syncRunMotion(findRun(req.params.id));
+  res.json({ ok: true, rebuiltStages: result.rebuiltStages, run: viewRun(result.run) });
 }));
 // Thay video motion của đoạn clipId (và các đoạn kế tiếp nếu nhiều file) bằng video nhập từ máy
 app.post('/api/runs/:id/replace', upload.array('files', 50), wrap(async (req, res) => {

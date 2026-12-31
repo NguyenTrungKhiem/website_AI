@@ -261,6 +261,11 @@ export function buildFbConceptRenderPrompt({
   const fallbackTpl = isFemale ? BASE_CONCEPT_RENDER_TEMPLATE_FEMALE : BASE_CONCEPT_RENDER_TEMPLATE_MALE;
   let tpl = (baseTemplate || '').trim() || fallbackTpl;
 
+  const isBackViewConcept = /\b(back view|from behind|facing away|turned away|rear view|quay lưng)\b/i.test(`${poseText} ${shotType}`);
+  const hairRuleBlock = (isFemale && !isBackViewConcept)
+    ? '\n\nHAIR PLACEMENT (STRICT — CLEAR FRONT OUTFIT VIEW): Keep all of her hair neatly draped behind her shoulders and back (or styled neatly up/behind her shoulders) — NEVER let hair strands, locks, or waves fall forward over her collarbone, chest, neckline, straps, buttons, embroidery, or the front of the outfit so the entire front garment design remains 100% unobstructed and clearly visible.'
+    : '';
+
   // Tương thích ngược nếu người dùng đã lưu template tuỳ chỉnh ở phần Cài đặt trước đó
   if (tpl.includes('{OUTFIT_BLOCK}')) {
     if (!tpl.includes('{CROP_LOCK_HEADER}')) {
@@ -272,7 +277,7 @@ export function buildFbConceptRenderPrompt({
     return tpl
       .replace(/\{INPUT_LIST\}/g, inputList)
       .replace(/\{CROP_LOCK_HEADER\}/g, cropLockHeader)
-      .replace(/\{EXPRESSION_BLOCK\}/g, expressionBlock)
+      .replace(/\{EXPRESSION_BLOCK\}/g, expressionBlock + hairRuleBlock)
       .replace(/\{OUTFIT_BLOCK\}/g, outfitBlock)
       .replace(/\{FOOTWEAR_BLOCK\}/g, footwearBlock)
       .replace(/\{PROPS_BLOCK\}/g, propsBlock)

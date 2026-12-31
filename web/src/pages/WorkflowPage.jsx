@@ -342,6 +342,17 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
     );
   }
 
+  const isVideoNoVoice = wf.id === 'video-thoi-trang-khong-voice' || wf.id === 'video-thoi-trang-khong-voice-nam';
+  const videoNoVoiceMode = !isVideoNoVoice
+    ? null
+    : wf.id === 'video-thoi-trang-khong-voice-nam'
+      ? 'male-looks'
+      : (isLibFemaleStructured ? 'model-outfits' : 'flat-outfits');
+  const videoNoVoiceMaxOutfits = videoNoVoiceMode === 'flat-outfits' ? (rule?.maxOutfits || 4) : 3;
+  const videoNoVoiceSlots = wf.id === 'video-thoi-trang-khong-voice-nam'
+    ? (wf.outfitSets?.slots || [])
+    : (wf.videoMotionMode?.slots || []);
+
   return (
     <section>
       {siblings.length > 1 && (
@@ -413,6 +424,23 @@ export default function WorkflowPage({ state, refresh, go, wf, siblings = [] }) 
 
       <div className="card stack">
         <b>{noVideo ? '1' : '2'}. Ảnh tham chiếu</b>
+        {isVideoNoVoice && (
+          <ShopBatchPanel
+            wfId={wf.id}
+            gender={wf.id === 'video-thoi-trang-khong-voice-nam' ? 'male' : 'female'}
+            slots={videoNoVoiceSlots}
+            state={state}
+            refresh={refresh}
+            inputs={inputs}
+            setInputs={setInputs}
+            modelOutfits={videoNoVoiceMode === 'model-outfits' ? motionModelOutfits : []}
+            autoSetup={autoSetup}
+            onStartRun={start}
+            videoNoVoiceMode={videoNoVoiceMode}
+            maxOutfits={videoNoVoiceMaxOutfits}
+            emptyLookFn={emptyLook}
+          />
+        )}
         <div className="grid2">
           {wf.inputs.map((inp) => {
             // Ô trang phục: số ảnh tối đa và chữ "chọn 1–4" theo chuyển động đang chọn (vd. Chuyển động 3: đúng 2)
@@ -1479,12 +1507,55 @@ function PartQaPanel({ run: r, partKey, qa, job, totalScenes = 1, refresh }) {
 // 1, 2, 3… trên CÙNG thẻ; bấm số để chốt bản tốt nhất (server tự làm lại bước phía sau / ghép lại).
 function SceneTable({ run: r, jobs, refresh }) {
   const [open, setOpen] = useState(true);
+  const { busy, error, run: runAct } = useAction();
+  const [syncMsg, setSyncMsg] = useState('');
   const byId = useMemo(() => Object.fromEntries(jobs.map((j) => [j.id, j])), [jobs]);
+  const hasUnfinishedScene = r.scenes.some((s) => byId[s.job.id]?.status !== 'done');
+  const handleSyncMotion = () => runAct(async () => {
+    setSyncMsg('');
+    const res = await api.syncRunMotion(r.id);
+    await refresh();
+    const count = res?.rebuiltStages?.length || 0;
+    setSyncMsg(count > 0
+      ? `✓ Đã cập nhật prompt & thời lượng mới nhất từ Kho Chuyển Động (${count} phân cảnh chưa render).`
+      : '✓ Đã đồng bộ snapshot chuyển động mới nhất.');
+  });
   return (
     <div className="stack">
       <a onClick={() => setOpen(!open)}>{open ? '▾' : '▸'} Từng phân cảnh ({r.scenes.length}): xem video, thử lại, chọn bản tốt nhất</a>
       {open && (
-        <div className="scene-grid">
+        <>
+          {r.motionLibId && hasUnfinishedScene && (
+            <div
+              className="row"
+              style={{
+                gap: 8,
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                padding: '7px 10px',
+                borderRadius: 8,
+                background: r.motionOutdated ? 'rgba(168,85,247,0.14)' : 'rgba(148,163,184,0.08)',
+                border: r.motionOutdated ? '1px solid rgba(168,85,247,0.45)' : '1px solid var(--line)',
+              }}
+            >
+              <button
+                type="button"
+                className={r.motionOutdated ? 'small-btn primary-outline' : 'small-btn'}
+                disabled={busy}
+                onClick={handleSyncMotion}
+              >
+                {busy ? '⏳ Đang cập nhật…' : '🔄 Cập nhật phân tích chuyển động mới nhất'}
+              </button>
+              {r.motionOutdated && (
+                <small className="muted">
+                  Kho chuyển động vừa có bản phân tích mới hơn — bấm để nạp prompt &amp; thời lượng mới thẳng vào phân cảnh chưa render (KHÔNG tạo lại ảnh mẫu).
+                </small>
+              )}
+              {syncMsg && <small className="ok">{syncMsg}</small>}
+              {error && <small className="err">{error}</small>}
+            </div>
+          )}
+          <div className="scene-grid">
           {r.scenes.map((s) => {
             const job = byId[s.job.id];
             const made = job ? job.attempts.filter((a) => a.outputPath).length : 0;
@@ -1501,7 +1572,8 @@ function SceneTable({ run: r, jobs, refresh }) {
               </div>
             );
           })}
-        </div>
+          </div>
+        </>
       )}
     </div>
   );
@@ -3116,6 +3188,7 @@ function RunCard({ run: r, state, refresh, go, autoOpenProducts = false, onAutoO
           </button>
         )}
         {r.merge?.status === 'done' && <button className="primary" onClick={() => go('publish', [r.merge.id])}>🚀 Đăng video →</button>}
+        {r.merge?.status === 'done' && <button onClick={() => go('audio', { kind: 'merge', id: r.merge.id })}>🎵 Ghép nhạc</button>}
         {r.merge?.status === 'done' && <button onClick={() => go('merge')}>Xem ở Ghép video</button>}
         {canProducts && (
           <button className={isExternalRun ? 'primary' : ''} onClick={() => setShowProducts(true)} title="Đặt mã sản phẩm, chèn logo thương hiệu lên từng ảnh kết quả và xuất Excel cho DiamondShop">

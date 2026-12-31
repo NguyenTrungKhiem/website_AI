@@ -91,6 +91,7 @@ Please dress this model in the exact outfit shown while preserving her exact nat
 
 REQUIREMENTS:
 - Keep the model's exact face identity, eye shape, nose, lips, expression, natural body build, shoulder width, waist, height, and skin tone completely unchanged from image 1. Do NOT slim, flatten, narrow, bulk up, or reshape her natural body silhouette from image 1.
+- HAIR PLACEMENT (STRICT — CLEAR FRONT OUTFIT VIEW): Keep all of her hair neatly draped behind her shoulders and back (or styled neatly up/behind her shoulders) — NEVER let hair strands fall forward over her collarbone, neckline, straps, or the front swimwear design so every front garment detail remains 100% unobstructed and clearly visible.
 - Transfer every visible detail of the provided summer swimwear garment accurately: exact colors, fabric texture, straps, tie details, neckline, print pattern, and fit.
 - Stand the model in a clean, natural, straight-facing commercial e-commerce catalog pose (arms relaxed slightly away from sides so the full outfit silhouette is clearly visible).
 - Use a simple, bright, clean light-neutral studio background with even soft commercial catalog lighting so the outfit is crisp and easy to reuse in later outdoor scenes.
@@ -139,6 +140,7 @@ Please place this exact model (wearing the exact same outfit from image 1) into 
 
 IDENTITY & OUTFIT CONSISTENCY:
 - Preserve the model's exact face identity, hairstyle, skin tone, and 1:1 natural body proportions from image 1 (exact upper-torso fullness, narrow defined waist, full hip width, natural thigh fullness, and waist-to-hip ratio). Do NOT slim down, flatten, narrow, or reshape her body silhouette into a generic thin model — keep her exact body build from image 1 unchanged.
+- HAIR PLACEMENT (STRICT — CLEAR FRONT OUTFIT VIEW): Keep all of her hair neatly draped behind her shoulders and back (or styled neatly up/behind her shoulders) — NEVER let hair strands fall forward over her collarbone, neckline, straps, or the front swimwear design so every front garment detail remains 100% unobstructed and clearly visible.
 - Preserve every color, print, strap, fabric sheen, and tailoring detail of the summer swimwear outfit she is already wearing in image 1.
 
 {EXPRESSION_BLOCK}

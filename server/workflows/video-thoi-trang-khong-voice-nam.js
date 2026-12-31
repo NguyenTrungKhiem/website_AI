@@ -318,12 +318,20 @@ function allowedPartSecsForRunNam(runOrOpts) {
 
 export function buildLibMotionDescriptorNam(snap, runOrOpts = null) {
   const opts = runOrOpts?.options || runOrOpts || {};
+  const isMuse = opts.videoEngine === 'muse';
+  const eng = isMuse ? 'muse' : 'flow';
   const wantAutoSplit = opts.autoSplitParts !== false;
   const split = wantAutoSplit
-    ? splitMotionIntoParts(snap, { maxPartSec: 10, maxParts: MAX_SCENES, allowedSec: allowedPartSecsForRunNam(runOrOpts) })
+    ? splitMotionIntoParts(snap, {
+        engine: eng,
+        maxPartSec: isMuse ? 12 : 10,
+        maxParts: MAX_SCENES,
+        allowedSec: allowedPartSecsForRunNam(runOrOpts),
+        minBeatSec: 1.2,
+      })
     : null;
-  const p10 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'beats', gender: 'male' });
-  const p15 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 15, source: 'beats', gender: 'male' });
+  const p10 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 10, source: 'beats', gender: 'male', engine: eng });
+  const p15 = compileMotionBeatsToPrompt({ motion: snap, targetSec: 15, source: 'beats', gender: 'male', engine: eng });
   const prompts = {
     __lib_10s: { text: p10 },
     __lib_15s: { text: p15 },
@@ -341,6 +349,7 @@ export function buildLibMotionDescriptorNam(snap, runOrOpts = null) {
           targetSec: part.durationSec,
           customBeats: part.beats,
           gender: 'male',
+          engine: eng,
         }),
       };
       return { prompt: key, duration: part.duration, customBeats: part.beats };
@@ -890,6 +899,8 @@ const sceneStage = (k) => ({
             : startsFromBack
               ? `Silent ${scene.duration} vertical 9:16 menswear video${hasNext ? ` (Part 1 of ${plan.scenes.length})` : ''} starting directly from ${backTag} (the man already wearing the complete outfit in the room, facing away from the camera). When he turns to face the camera, match his exact face, hair, front outfit and pose style shown in ${frontTag} in the exact same room, lighting and fixed camera axis (he moves freely closer to or farther from the camera as directed in the beats). Keep his exact face, hair, and real body proportions (never slim, flatten, shrink, bulk up or reshape his body) 100% consistent with ${frontTag} and ${backTag} in every frame.`
               : `Silent ${scene.duration} vertical 9:16 menswear video${hasNext ? ` (Part 1 of ${plan.scenes.length})` : ''} starting directly from @Image1. Keep the exact same man, face, hair, real body proportions (never slim, flatten, shrink, bulk up or reshape his body), exact outfit, lighting, fixed camera axis and room background shown in @Image1 unchanged in every frame (he moves freely closer to or farther from the camera as directed in the beats).${backTag ? ` When he turns around, match his exact back view and outfit shown in ${backTag}.` : ''}`;
+      const videoEngine = ctx.run.options.videoEngine === 'muse' ? 'muse' : 'flow';
+      const isMuse = videoEngine === 'muse';
       const beats = motionSnap && (customBeats || (k === 1 && plan.scenes.length === 1))
         ? compileMotionBeatsToPrompt({
             motion: motionSnap,
@@ -900,6 +911,7 @@ const sceneStage = (k) => ({
             customBeats,
             heldProductTag: !isCont && productTags.length ? productTags.join(' and ') : null,
             cutBeatIndex: !isCont && introInfo.hasHoldIntro ? introInfo.cutBeatIndex : -1,
+            engine: videoEngine,
             vars: {
               MODEL: 'the man',
               OUTFIT: frontTag,
@@ -909,8 +921,11 @@ const sceneStage = (k) => ({
             },
           })
         : scene.beats.map((b) => `${fmtT(b.a)}-${fmtT(b.b)}s: ${(ctx.stages.motion_prompt?.texts?.[b.index] || b.text).trim()}`).join('\n');
-      const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands, ${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(scene.sec)}s${hasNext ? `; it is the first frame of Part ${k + 1}` : ''}.`;
-      template = [open, cap, beats, close].filter(Boolean).join('\n');
+      const museGuard = isMuse
+        ? `\nMUSE REALISM, BODY & CONTINUITY LOCK: Follow every beat's exact transition type (Hard jump cut vs Continuous smooth motion), camera framing, left/right hand placement, gaze, and calm unhurried pacing. Strictly preserve 1:1 the exact real body proportions (height, shoulder breadth, chest, waist, leg fullness, and head-to-body ratio) of the man in the reference image in every frame — never slim, bulk up, shrink, elongate, or reshape his build. Keep solid fabrics completely clean and true to the outfit reference.${isCont && motionSnap?.seamNotes ? ` Seam continuity from previous part: ${motionSnap.seamNotes}` : ''}\nFACIAL ACTING & ANTI-FROZEN-FACE LOCK: Keep his facial expressions genuinely alive and matched to each action — natural candid focus during hands-on styling or movement, transitioning smoothly into calm confident eye contact, subtle relaxed smirk/smile, and natural eye blinks during hero poses; NEVER hold a stiff frozen expression across the clip.`
+        : '';
+      const close = `Completely silent video (no voice, no music, no sound effects, mouth closed). Smooth natural motion, natural hands, ${!isMuse ? 'natural living facial expressions matching each action with subtle eye blinks (never a frozen static smile), ' : ''}${captionMode === 'none' ? 'no on-screen text, captions, product codes, or watermarks at all' : 'no text or watermarks except the caption'}. Sharp final frame at ${fmtT(scene.sec)}s${hasNext ? `; it is the first frame of Part ${k + 1}` : ''}.`;
+      template = [open, cap, beats, museGuard, close].filter(Boolean).join('\n');
     } else {
       template = buildScenePrompt({
         plan,
@@ -1249,10 +1264,15 @@ export default {
               .replace(/SCENE:.*$/m, 'SCENE: keep the exact same room, walls, floor, furniture, lighting, color tone, camera angle and framing from image 1 100% unchanged. Only replace his clothing and shoes.');
           } else if (isLibRun && bgPath) {
             const bgNum = spec.imagePaths.length + 1;
+            const mSnap = ctx.run.inputs?.motionSnapshot || null;
+            const camHint = [mSnap?.inSceneFramingEn, mSnap?.cameraStyle].filter(Boolean).join(' | ');
+            const camMatchLine = camHint
+              ? ` CAMERA ANGLE & SUBJECT PLACEMENT MATCH (CRITICAL FOR VIDEO MATCH): Match the source video's camera height, angle, lens distance, standing spot, and framing precisely (${camHint}).`
+              : '';
             spec.imagePaths = [...spec.imagePaths, bgPath];
             spec.template = spec.template
               .replace(/(Inputs, in order: [^.\n]+)(\.)/, `$1; image ${bgNum} = the background scene (keep this exact room, lighting and camera angle unchanged)$2`)
-              .replace(/SCENE:.*$/m, `SCENE: place him standing naturally inside the exact background scene from image ${bgNum} with accurate scale, realistic contact shadows on the floor, and matching lighting direction and color temperature. Keep the room, objects, walls, camera angle and framing 100% unchanged.`);
+              .replace(/SCENE:.*$/m, `SCENE: place him standing naturally inside the exact background scene from image ${bgNum} with accurate scale, realistic contact shadows on the floor, and matching lighting direction and color temperature. Keep the room, objects, walls, camera angle and framing 100% unchanged.${camMatchLine}`);
           }
           return ctx.ensureJob(`look:front:${i}`, spec);
         });

@@ -42,6 +42,8 @@ BODY & STATURE — STRICT 1:1 BODY-PROPORTION LOCK: preserve her exact natural b
 
 IDENTITY: her face must match image 1 exactly (face shape, eyes, eyebrows, nose, lips, skin tone, hairstyle and hair color). Same person, recognizable at a glance.
 
+HAIR PLACEMENT (STRICT — CLEAR FRONT OUTFIT VIEW): Keep all of her hair neatly draped behind her shoulders and back (or styled neatly up/behind her shoulders) — NEVER let hair strands, locks, or waves fall forward over her collarbone, chest, neckline, straps, buttons, embroidery, or the front of the outfit so the entire front garment design remains 100% unobstructed and clearly visible.
+
 {OUTFIT_BLOCK}
 
 {FOOTWEAR_BLOCK}

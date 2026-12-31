@@ -139,6 +139,7 @@ export const api = {
   publishTiktokSlides: (id, body) => req('POST', `/api/runs/${id}/publish-tiktok-slides`, body),
   cancelRun: (id) => req('POST', `/api/runs/${id}/cancel`),
   resyncRunAudio: (id, syncOffsetMs) => req('POST', `/api/runs/${id}/resync-audio`, { syncOffsetMs }),
+  syncRunMotion: (id) => req('POST', `/api/runs/${id}/sync-motion`),
   importFlowRun: (id, body = {}) => req('POST', `/api/runs/${id}/import-flow`, body),
   deleteRun: (id, withJobs = true) => req('DELETE', `/api/runs/${id}?withJobs=${withJobs ? 1 : 0}`),
   fetchLatestFlowVideo: () => req('POST', '/api/flow/latest-video'),
@@ -147,6 +148,19 @@ export const api = {
   flowShow: () => req('POST', '/api/flow/show'),
   flowPreset: (body) => req('POST', '/api/flow/preset', body),
   extractAudio: (sourceId) => req('POST', `/api/sources/${sourceId}/extract-audio`),
+  audioExtractorStatus: () => req('GET', '/api/audios/extractor-status'),
+  updateYtDlp: () => req('POST', '/api/audios/update-ytdlp', {}),
+  extractAudioFromUrl: (body) => req('POST', '/api/audios/extract-url', body),
+  renameAudio: (id, name) => req('PATCH', `/api/audios/${id}`, { name }),
+  attachAudioToVideo: (body) => req('POST', '/api/audios/attach', body),
+  attachAudioToUploadedVideo: (file, opts = {}) => {
+    const f = new FormData();
+    f.append('file', file);
+    for (const [k, v] of Object.entries(opts)) {
+      if (v != null && v !== '') f.append(k, String(v));
+    }
+    return req('POST', '/api/audios/attach-upload', f);
+  },
   uploadAudio: (file) => {
     const f = new FormData();
     f.append('file', file);
@@ -205,13 +219,15 @@ export const api = {
   // Kho Chuyển Động Video Mẫu (TikTok / Facebook / MP4 local) — phân tích 100% qua Chrome Extension ChatGPT Helper
   videoMotions: (gender = '') => req('GET', gender ? `/api/video-motions?gender=${encodeURIComponent(gender)}` : '/api/video-motions'),
   importVideoMotions: (body) => req('POST', '/api/video-motions/import', body),
-  uploadVideoMotion: (file, gender = 'female', sourceUrl = '') => {
+  uploadVideoMotion: (file, gender = 'female', sourceUrl = '', analyzer = 'antigravity') => {
     const f = new FormData();
     f.append('file', file);
     f.append('gender', gender);
+    f.append('analyzer', analyzer);
     if (sourceUrl) f.append('sourceUrl', sourceUrl);
     return req('POST', '/api/video-motions/upload', f);
   },
+  videoMotionMusePreview: (id) => req('GET', `/api/video-motions/${encodeURIComponent(id)}/muse-preview`),
   reanalyzeVideoMotion: (id) => req('POST', `/api/video-motions/${id}/reanalyze`, {}),
   applyVideoMotionJson: (id, rawText) => req('POST', `/api/video-motions/${id}/manual-json`, { rawText }),
   recutVideoMotionBg: (id, sec) => req('POST', `/api/video-motions/${id}/recut-bg`, { sec }),

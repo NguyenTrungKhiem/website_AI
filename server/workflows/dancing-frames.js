@@ -23,6 +23,7 @@ Inputs, in order: image 1 = a single frame from the source dance video; image 2 
 Keep 100% of image 1 EXACTLY unchanged: the exact same body pose, head angle, hand and finger positions, standing spot, camera framing, perspective, background room, furniture, shadows, lighting direction and color temperature.
 Replace ONLY the dancer's face, hair, and clothing:
 - Face & hair: exact match to image 2 (face shape, jawline, eyes, eyebrows, nose, lips, skin tone, hairstyle).
+- HAIR PLACEMENT (STRICT — CLEAR FRONT OUTFIT VIEW): keep hair neatly draped behind her shoulders and back (or styled up) so it never obscures the front neckline or details of the outfit.
 - STRICT KOL/KOC BODY LOCK: keep 1:1 the exact real body proportions, height, shoulders, bust/chest, waist, hips, thighs, arm fullness and head-to-body ratio of the person in image 2; never slim, flatten, shrink, bulk up, or copy the original dancer's build.
 - Outfit: if image 3 is provided, wear the EXACT garment from image 3 (exact color, fabric, sheen, print, neckline, fit, length); otherwise keep the outfit from image 2.
 Output ONE single crisp photorealistic photo matching the exact aspect ratio of image 1. No borders, no collage, no text, no logos, no watermarks.`;

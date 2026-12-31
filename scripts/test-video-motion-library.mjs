@@ -71,6 +71,7 @@ try {
     originalName: 'vay-nang-tho.mp4',
     gender: 'female',
     sourceUrl: 'https://www.tiktok.com/@shop/video/123',
+    analyzer: 'chatgpt',
   });
   assert.equal(femaleItem.analysisStatus, 'chatgpt-helper:pending');
   assert.equal(femaleItem.platform, 'tiktok');
@@ -725,17 +726,20 @@ try {
   };
   const sp16 = splitMotionIntoParts(m16);
   assert.equal(sp16.partCount, 2);
-  assert.equal(sp16.parts[0].duration, '10s');
-  assert.equal(sp16.parts[1].duration, '6s');
   assert.equal(sp16.parts[0].beats.length + sp16.parts[1].beats.length, 14, 'No beats may be lost when splitting');
-  assert.equal(sp16.parts[0].origEndSec, 10.2, 'Should cut cleanly at beat boundary 10.2s');
-  assert.equal(sp16.parts[1].origStartSec, 10.2);
+  assert.equal(sp16.parts[0].origEndSec, sp16.parts[1].origStartSec, 'Should cut cleanly at an exact beat boundary');
+  assert.ok(sp16.parts[0].origEndSec <= 10.2, `Smart splitter should balance beats instead of forcing rigid 10s+6s (got ${sp16.parts[0].origEndSec}s)`);
+  assert.ok(sp16.parts[0].durationSec <= 10 && sp16.parts[1].durationSec <= 10, 'Flow parts must stay <= 10s');
+  assert.ok(sp16.parts[0].minBeatSecActual >= 1.2, `Part 1 min beat should be >= 1.2s, got ${sp16.parts[0].minBeatSecActual}`);
+  assert.ok(sp16.parts[1].minBeatSecActual >= 1.2, `Part 2 min beat should be >= 1.2s, got ${sp16.parts[1].minBeatSecActual}`);
 
   const prof16 = deriveMotionOptionProfile(m16);
   assert.equal(prof16.autoSplitParts, true);
   assert.equal(prof16.partCount, 2);
-  assert.equal(prof16.splitPlan[0].duration, '10s');
-  assert.equal(prof16.splitPlan[1].duration, '6s');
+  assert.equal(prof16.splitPlan.length, 2);
+  assert.equal(prof16.museSplitPlan.length, 2);
+  assert.ok(prof16.splitPlan.every((p) => p.durationSec <= 10));
+  assert.ok(prof16.museSplitPlan.every((p) => p.durationSec <= 12));
 
   const m27 = {
     durationSec: 27.4,
@@ -749,10 +753,11 @@ try {
   };
   const sp27Omni12 = splitMotionIntoParts(m27);
   assert.equal(sp27Omni12.partCount, 3);
-  assert.deepEqual(sp27Omni12.parts.map((p) => p.duration), ['10s', '10s', '7s']);
+  assert.equal(sp27Omni12.parts.reduce((s, p) => s + p.beats.length, 0), 12);
+  assert.ok(sp27Omni12.parts.every((p) => p.durationSec <= 10 && p.minBeatSecActual >= 1.2));
   const sp27Omni11 = splitMotionIntoParts(m27, { allowedSec: [4, 6, 8, 10] });
   assert.equal(sp27Omni11.partCount, 3);
-  assert.deepEqual(sp27Omni11.parts.map((p) => p.duration), ['10s', '10s', '8s']);
+  assert.ok(sp27Omni11.parts.every((p) => [4, 6, 8, 10].includes(p.durationSec)));
 
   // Female 3-part buildLibInScenePrompt & buildLibInSceneImages
   const imgs3 = buildLibInSceneImages({
@@ -804,14 +809,17 @@ try {
   assert.ok(pr3.includes('continuing smoothly from @Image3'));
   assert.ok(!pr3.includes('first frame of Part 4'));
 
-  // Male descriptor auto-splits >10.5s motions into 2 / 3 scenes
+  // Male descriptor auto-splits >10.5s motions into 2 / 3 balanced smooth scenes
   const maleDesc16 = buildLibMotionDescriptorNam(m16, { autoSplitParts: true, flowModel: 'Omni 1.2 Flash' });
   assert.equal(maleDesc16.layouts['10s'].length, 2);
-  assert.equal(maleDesc16.layouts['10s'][0].duration, '10s');
-  assert.equal(maleDesc16.layouts['10s'][1].duration, '6s');
+  assert.ok(maleDesc16.splitPlan.parts.every((p) => p.durationSec <= 10 && p.minBeatSecActual >= 1.2));
+  assert.equal(maleDesc16.splitPlan.parts.reduce((s, p) => s + p.beats.length, 0), 14);
+  const maleDesc16Muse = buildLibMotionDescriptorNam(m16, { autoSplitParts: true, videoEngine: 'muse' });
+  assert.equal(maleDesc16Muse.layouts['10s'].length, 2);
+  assert.ok(maleDesc16Muse.splitPlan.parts.every((p) => p.durationSec <= 12 && p.minBeatSecActual >= 1.2));
   const maleDesc27 = buildLibMotionDescriptorNam(m27, { autoSplitParts: true, flowModel: 'Omni 1.1 Flash' });
   assert.equal(maleDesc27.layouts['10s'].length, 3);
-  assert.deepEqual(maleDesc27.layouts['10s'].map((s) => s.duration), ['10s', '10s', '8s']);
+  assert.ok(maleDesc27.splitPlan.parts.every((p) => [4, 6, 8, 10].includes(p.durationSec)));
 
   console.log('ALL_VIDEO_MOTION_TESTS_PASSED');
 } finally {

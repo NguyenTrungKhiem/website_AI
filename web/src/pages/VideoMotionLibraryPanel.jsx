@@ -10,16 +10,23 @@ const PLATFORM_META = {
   upload: { label: 'MP4', icon: '📁', cls: 'upload' },
 };
 
-function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete }) {
+function MotionCard({ motion, selected, videoEngine = 'flow', onSelect, onOpen, onToggleFav, onDelete }) {
   const videoRef = useRef(null);
   const [playing, setPlaying] = useState(false);
   const [cmCopied, setCmCopied] = useState(false);
   const pm = PLATFORM_META[motion.platform] || PLATFORM_META.upload;
   const ready = motion.analysisStatus === 'done';
-  const splitPlan = motion.recommendedOptions?.splitPlan || [];
-  const splitBadge = splitPlan.length > 1
-    ? `✂ ${splitPlan.length} đoạn (${splitPlan.map((p) => p.duration).join(' + ')})`
+  const flowPlan = motion.recommendedOptions?.splitPlan || [];
+  const musePlan = motion.recommendedOptions?.museSplitPlan || flowPlan;
+  const useMuseBadge = videoEngine === 'muse' || Boolean(motion.musePro);
+  const activePlan = useMuseBadge ? musePlan : flowPlan;
+  const splitBadge = activePlan.length > 1
+    ? `✂ ${useMuseBadge ? 'Muse ' : ''}${activePlan.length} đoạn (${activePlan.map((p) => p.duration).join(' + ')})`
     : null;
+  const splitTooltip = [
+    musePlan.length ? `Muse AI (≤12s): ${musePlan.map((p, i) => `P${i + 1} ${p.duration}/${p.beatCount} nhịp`).join(' + ')}` : '',
+    flowPlan.length ? `Flow (≤10s): ${flowPlan.map((p, i) => `P${i + 1} ${p.duration}/${p.beatCount} nhịp`).join(' + ')}` : '',
+  ].filter(Boolean).join('\n');
   const copyCm = (e) => {
     e.stopPropagation();
     navigator.clipboard?.writeText(`/cm ${motion.id}`).then(() => {
@@ -76,6 +83,8 @@ function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete 
         <div className="motion-badges-bottom">
           {ready ? (
             <span className="motion-badge ok">✓ Sẵn sàng</span>
+          ) : motion.analysisStatus === 'antigravity:pending' ? (
+            <span className="motion-badge" style={{ background: 'rgba(168,85,247,0.88)', color: '#fff' }}>✨ Chờ Antigravity</span>
           ) : (
             <span className="motion-badge pending">⏳ Chờ Extension</span>
           )}
@@ -107,7 +116,9 @@ function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete 
         <p className="motion-summary">
           {ready
             ? (motion.summaryVi || `${(motion.beats || []).length} mốc chuyển động`)
-            : 'Đã cắt Contact Sheet có mốc giây — mở chatgpt.com để Extension ChatGPT Helper phân tích.'}
+            : motion.analysisStatus === 'antigravity:pending'
+              ? `Gõ "/cm ${motion.id}" vào khung chat Antigravity để phân tích trực tiếp chuẩn Muse Pro (0% ChatGPT).`
+              : 'Đã cắt Contact Sheet có mốc giây — mở chatgpt.com để Extension ChatGPT Helper phân tích.'}
         </p>
 
         <div className="motion-meta-row">
@@ -124,11 +135,19 @@ function MotionCard({ motion, selected, onSelect, onOpen, onToggleFav, onDelete 
             {motion.settingType && <span className="motion-chip">{motion.settingType}</span>}
             <span className="motion-chip">{motion.recommendedDurationSec || 10}s</span>
             {splitBadge && (
-              <span className="motion-chip" style={{ background: 'rgba(14,165,233,0.18)', borderColor: 'rgba(14,165,233,0.45)' }}>{splitBadge}</span>
+              <span
+                className="motion-chip"
+                title={splitTooltip}
+                style={{ background: 'rgba(14,165,233,0.18)', borderColor: 'rgba(14,165,233,0.45)' }}
+              >
+                {splitBadge}
+              </span>
             )}
-            {motion.refinedBy === 'Antigravity' && (
+            {motion.musePro ? (
+              <span className="motion-chip" style={{ background: 'rgba(168,85,247,0.22)', borderColor: 'rgba(168,85,247,0.55)' }}>✨ Antigravity · Muse Pro</span>
+            ) : motion.refinedBy === 'Antigravity' ? (
               <span className="motion-chip" style={{ background: 'rgba(234,179,8,0.18)', borderColor: 'rgba(234,179,8,0.45)' }}>✨ Antigravity ✓</span>
-            )}
+            ) : null}
             {motion.recommendedOptions?.introBaseOutfit ? (
               <span className="motion-chip" style={{ background: 'rgba(168,85,247,0.2)', borderColor: 'rgba(168,85,247,0.45)' }}>🪄 Biến hình</span>
             ) : (
@@ -184,8 +203,26 @@ function MotionDetailModal({ motion, onClose, refresh }) {
   const [recDur, setRecDur] = useState(motion.recommendedDurationSec || 10);
   const [bgSec, setBgSec] = useState(String(motion.rawBgSec ?? motion.bestBackgroundSec ?? 1.0));
   const [manualJson, setManualJson] = useState('');
-  const [showManual, setShowManual] = useState(motion.analysisStatus !== 'done');
+  const [showManual, setShowManual] = useState(motion.analysisStatus === 'chatgpt-helper:pending');
+  const [musePreview, setMusePreview] = useState(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [msg, setMsg] = useState('');
+
+  const toggleMusePreview = async () => {
+    if (musePreview) {
+      setMusePreview(null);
+      return;
+    }
+    setLoadingPreview(true);
+    try {
+      const data = await api.videoMotionMusePreview(motion.id);
+      setMusePreview(data);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
 
   const saveMeta = () => run(async () => {
     setMsg('');
@@ -238,7 +275,9 @@ function MotionDetailModal({ motion, onClose, refresh }) {
     }).catch(() => setError('Không copy được lệnh /cm.'));
   };
 
-  const splitPlan = motion.recommendedOptions?.splitPlan || [];
+  const flowPlan = motion.recommendedOptions?.splitPlan || [];
+  const musePlan = motion.recommendedOptions?.museSplitPlan || flowPlan;
+  const planDiffers = JSON.stringify(musePlan.map((p) => [p.duration, p.beatCount])) !== JSON.stringify(flowPlan.map((p) => [p.duration, p.beatCount]));
 
   return (
     <div className="modal-bg" onClick={onClose}>
@@ -368,13 +407,40 @@ function MotionDetailModal({ motion, onClose, refresh }) {
             </div>
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="primary small-btn" disabled={busy} onClick={saveMeta}>💾 Lưu chỉnh sửa</button>
-              <button type="button" className="small-btn primary-outline" onClick={copyCmCmd}>✨ Copy lệnh Antigravity tối ưu (/cm {motion.id.slice(0, 6)})</button>
-              <button type="button" className="small-btn" disabled={busy} onClick={reanalyze}>🔄 Gửi lại Extension phân tích</button>
+              <button type="button" className="small-btn primary-outline" onClick={copyCmCmd}>✨ Copy /cm {motion.id.slice(0, 6)} (Muse Pro)</button>
+              <button type="button" className="small-btn" disabled={loadingPreview || !motion.beats?.length} onClick={toggleMusePreview}>
+                {loadingPreview ? '⏳ Đang tạo…' : musePreview ? '▾ Ẩn Prompt Muse AI' : '👁 Xem Prompt Muse AI'}
+              </button>
+              <button type="button" className="small-btn" disabled={busy} onClick={reanalyze}>🔄 Gửi lại ChatGPT Ext</button>
               <button type="button" className="small-btn" onClick={copyPrompt}>📋 Copy prompt</button>
               <button type="button" className="small-btn" onClick={() => setShowManual((v) => !v)}>
                 {showManual ? '▾ Ẩn dán JSON' : '▸ Dán JSON thủ công'}
               </button>
             </div>
+
+            {(motion.inSceneFramingEn || motion.facialActingArcEn || motion.museDirectivesEn || motion.seamNotes) && (
+              <div className="small stack" style={{ gap: 4, padding: '8px 10px', borderRadius: 8, background: 'rgba(168,85,247,0.1)', border: '1px solid rgba(168,85,247,0.32)' }}>
+                {motion.inSceneFramingEn && <div><b>📐 Khớp góc quay ảnh bối cảnh:</b> <span className="muted">{motion.inSceneFramingEn}</span></div>}
+                {motion.facialActingArcEn && <div><b>🎭 Đường dây biểu cảm:</b> <span className="muted">{motion.facialActingArcEn}</span></div>}
+                {motion.museDirectivesEn && <div><b>🎥 Chỉ dẫn Muse AI:</b> <span className="muted">{motion.museDirectivesEn}</span></div>}
+                {motion.seamNotes && <div><b>🔗 Neo nối P1→P2:</b> <span className="muted">{motion.seamNotes}</span></div>}
+              </div>
+            )}
+
+            {musePreview && (
+              <div className="stack" style={{ gap: 8, padding: '8px 10px', borderRadius: 8, background: 'var(--panel2)', border: '1px solid var(--line)' }}>
+                <b className="small">👁 Prompt biên dịch chi tiết gửi Muse AI ({musePreview.partCount} đoạn):</b>
+                {(musePreview.parts || []).map((p) => (
+                  <div key={p.partNumber} className="stack" style={{ gap: 4 }}>
+                    <small className="muted">
+                      <b>Part {p.partNumber}{p.labelVi ? ` · ${p.labelVi}` : ''} ({p.duration} · {p.beatCount || 0} nhịp{p.minBeatSecActual != null ? ` · min ${p.minBeatSecActual}s/nhịp` : ''} · gốc {Number(p.origStartSec).toFixed(1)}–{Number(p.origEndSec).toFixed(1)}s)</b>
+                      {p.reasonVi ? ` — ${p.reasonVi}` : ''}
+                    </small>
+                    <textarea readOnly rows={5} className="mono" value={p.prompt} />
+                  </div>
+                ))}
+              </div>
+            )}
 
             {showManual && (
               <div className="motion-manual-box stack" style={{ gap: 6 }}>
@@ -401,18 +467,32 @@ function MotionDetailModal({ motion, onClose, refresh }) {
                   <span className="motion-chip" style={{ background: 'rgba(234,179,8,0.18)', borderColor: 'rgba(234,179,8,0.45)' }}>✨ Đã tối ưu bởi Antigravity</span>
                 )}
               </div>
-              {splitPlan.length > 1 && (
+              {(musePlan.length > 1 || flowPlan.length > 1 || musePlan.some((p) => p.labelVi)) && (
                 <div
-                  className="small"
+                  className="small stack"
                   style={{
+                    gap: 4,
                     padding: '6px 10px',
                     borderRadius: 8,
                     background: 'rgba(14,165,233,0.14)',
                     border: '1px solid rgba(14,165,233,0.38)',
                   }}
                 >
-                  ✂ <b>Tự tách {splitPlan.length} đoạn (≤10s/đoạn):</b>{' '}
-                  {splitPlan.map((p, i) => `Đoạn ${i + 1} (${p.duration} · ${Number(p.origStartSec).toFixed(1)}–${Number(p.origEndSec).toFixed(1)}s · ${p.beatCount} nhịp)`).join(' → ')}
+                  <div>
+                    ✂ <b>Chia hồi mượt Muse AI (≤12s/đoạn{motion.recommendedOptions?.splitSource === 'partPlan' ? ' · Antigravity thiết kế' : ''}):</b>{' '}
+                    {musePlan.map((p, i) => `Đoạn ${i + 1}${p.labelVi ? ` [${p.labelVi}]` : ''}: ${p.duration} (${Number(p.origStartSec).toFixed(1)}–${Number(p.origEndSec).toFixed(1)}s · ${p.beatCount} nhịp${p.minBeatSecActual != null ? ` · min ${p.minBeatSecActual}s/nhịp` : ''})`).join(' → ')}
+                  </div>
+                  {musePlan.some((p) => p.reasonVi) && (
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      {musePlan.filter((p) => p.reasonVi).map((p, i) => `• Đoạn ${i + 1}: ${p.reasonVi}`).join('  ')}
+                    </div>
+                  )}
+                  {planDiffers && flowPlan.length > 0 && (
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      🌊 <b>Flow (≤10s/đoạn):</b>{' '}
+                      {flowPlan.map((p, i) => `Đoạn ${i + 1} (${p.duration} · ${Number(p.origStartSec).toFixed(1)}–${Number(p.origEndSec).toFixed(1)}s · ${p.beatCount} nhịp${p.minBeatSecActual != null ? ` · min ${p.minBeatSecActual}s` : ''})`).join(' → ')}
+                    </div>
+                  )}
                 </div>
               )}
               {Array.isArray(motion.beats) && motion.beats.length > 0 ? (
@@ -421,10 +501,22 @@ function MotionDetailModal({ motion, onClose, refresh }) {
                     <div key={i} className="motion-beat-item">
                       <div className="motion-beat-head">
                         <span className="motion-badge dur">{Number(b.startSec).toFixed(1)}–{Number(b.endSec).toFixed(1)}s</span>
+                        {b.transition && <span className="motion-chip" style={{ background: b.transition === 'jump-cut' ? 'rgba(245,158,11,0.2)' : 'rgba(34,197,94,0.16)' }}>{b.transition}</span>}
                         <span className="motion-chip">{b.shot}</span>
                         <b>{b.actionVi}</b>
                       </div>
                       <div className="small muted">{b.promptEn}</div>
+                      {(b.framing || b.handsProps || b.facialArc || b.gazeExpression || b.microExpressions || b.hairFabricPhysics || b.pacing) && (
+                        <div className="small muted" style={{ marginTop: 2, fontSize: 11, opacity: 0.9 }}>
+                          {b.framing && <div>📐 Framing: {b.framing}</div>}
+                          {b.handsProps && <div>✋ Hands/props: {b.handsProps}</div>}
+                          {b.facialArc && <div>🎭 Cảm xúc: {b.facialArc}</div>}
+                          {b.gazeExpression && <div>👀 Gaze: {b.gazeExpression}</div>}
+                          {b.microExpressions && <div>✨ Vi biểu cảm: {b.microExpressions}</div>}
+                          {b.hairFabricPhysics && <div>💨 Hair/fabric: {b.hairFabricPhysics}</div>}
+                          {b.pacing && <div>⏱ Pacing: {b.pacing}</div>}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -448,6 +540,8 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
   const [notice, setNotice] = useState('');
   const [extCopied, setExtCopied] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  const [analyzerMode, setAnalyzerMode] = useState('antigravity'); // 'antigravity' | 'chatgpt'
+  const [showChatgptBar, setShowChatgptBar] = useState(false);
   const fileRef = useRef(null);
 
   const extPath = state?.chatgptExtensionPath || 'c:\\Work\\web-video\\extensions\\chatgpt-helper';
@@ -457,6 +551,7 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
     [state?.videoMotions, gender],
   );
   const pendingCount = useMemo(() => motions.filter((m) => m.analysisStatus === 'chatgpt-helper:pending').length, [motions]);
+  const pendingAntigravityCount = useMemo(() => motions.filter((m) => m.analysisStatus === 'antigravity:pending').length, [motions]);
   const selectedId = typeof options?.motion === 'string' && options.motion.startsWith('lib:') ? options.motion.slice(4) : null;
   const selectedMotion = useMemo(() => motions.find((m) => m.id === selectedId) || null, [motions, selectedId]);
   const detailMotion = useMemo(() => motions.find((m) => m.id === detailId) || null, [motions, detailId]);
@@ -467,7 +562,7 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
       if (filter === 'tiktok' && m.platform !== 'tiktok') return false;
       if (filter === 'facebook' && m.platform !== 'facebook') return false;
       if (filter === 'ready' && m.analysisStatus !== 'done') return false;
-      if (filter === 'pending' && m.analysisStatus !== 'chatgpt-helper:pending') return false;
+      if (filter === 'pending' && m.analysisStatus !== 'chatgpt-helper:pending' && m.analysisStatus !== 'antigravity:pending') return false;
       if (filter === 'fav' && !m.favorite) return false;
       if (q && !`${m.title} ${m.summaryVi} ${m.vibe} ${m.settingType} ${m.authorName}`.toLowerCase().includes(q)) return false;
       return true;
@@ -477,7 +572,7 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
   const handleImportUrls = () => run(async () => {
     setNotice('');
     if (!urlText.trim()) throw new Error('Hãy dán ít nhất 1 link video TikTok hoặc Facebook.');
-    const res = await api.importVideoMotions({ rawText: urlText, gender });
+    const res = await api.importVideoMotions({ rawText: urlText, gender, analyzer: analyzerMode });
     await refresh();
     const okCount = res.items?.length || 0;
     const errList = res.errors || [];
@@ -486,16 +581,26 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
       setError(`Đã tải ${okCount} video; lỗi ${errList.length} link: ${errList.map((e) => `${e.url} (${e.error})`).join(' · ')}`);
     }
     if (okCount > 0) {
-      setNotice(`✓ Đã tải ${okCount} video & cắt Contact Sheet! Mở chatgpt.com để Extension ChatGPT Helper phân tích.`);
+      const firstId = res.items[0]?.id;
+      setNotice(
+        analyzerMode === 'antigravity'
+          ? `✓ Đã tải ${okCount} video! Dán lệnh "/cm ${firstId || 'pending'}" vào khung chat Antigravity để phân tích trực tiếp chuẩn Muse Pro (KHÔNG cần ChatGPT).`
+          : `✓ Đã tải ${okCount} video & cắt Contact Sheet! Mở chatgpt.com để Extension ChatGPT Helper phân tích.`,
+      );
     }
   });
 
   const handleUploadFile = (file) => run(async () => {
     if (!file) return;
     setNotice('');
-    await api.uploadVideoMotion(file, gender);
+    const res = await api.uploadVideoMotion(file, gender, '', analyzerMode);
     await refresh();
-    setNotice(`✓ Đã nạp "${file.name}" & cắt Contact Sheet! Mở chatgpt.com để Extension ChatGPT Helper phân tích.`);
+    const id = res?.motion?.id;
+    setNotice(
+      analyzerMode === 'antigravity'
+        ? `✓ Đã nạp "${file.name}"! Dán lệnh "/cm ${id || 'pending'}" vào chat Antigravity để phân tích chuẩn Muse Pro (0% ChatGPT).`
+        : `✓ Đã nạp "${file.name}" & cắt Contact Sheet! Mở chatgpt.com để Extension ChatGPT Helper phân tích.`,
+    );
   });
 
   const handleSelect = (m) => {
@@ -536,7 +641,7 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
         <div>
           <b>🎬 Kho Chuyển Động Video Mẫu — {isMale ? 'Nam' : 'Nữ'} ({motions.length})</b>
           <div className="small muted">
-            Dán link TikTok / Facebook → cắt Contact Sheet có mốc giây → phân tích qua <b>Chrome Extension ChatGPT Helper</b> (0% Cloudflare) → bối cảnh tự tách từ video mẫu.
+            Dán link TikTok / Facebook → <b>Antigravity phân tích trực tiếp chuẩn Muse Pro</b> (lưới HD 0.5s, không cần ChatGPT) → tự khớp góc quay bối cảnh &amp; giữ 1:1 vóc dáng KOL.
           </div>
         </div>
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -545,28 +650,63 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
         </div>
       </div>
 
-      {/* Thanh Extension ChatGPT Helper */}
+      {/* Thanh chế độ phân tích (mặc định: Antigravity trực tiếp, KHÔNG cần ChatGPT) */}
       <div className="motion-ext-bar">
-        <div className="small">
-          <b>🔌 ChatGPT Extension:</b>{' '}
-          {pendingCount > 0 ? (
-            <span className="motion-badge pending">⏳ {pendingCount} video đang chờ phân tích</span>
-          ) : (
-            <span className="muted">Không có video chờ phân tích</span>
+        <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label className="check small">
+            <input
+              type="radio"
+              checked={analyzerMode === 'antigravity'}
+              onChange={() => setAnalyzerMode('antigravity')}
+            />
+            <span><b>✨ Antigravity phân tích trực tiếp</b> <small className="muted">(Chuẩn Muse Pro — 0% ChatGPT)</small></span>
+          </label>
+          <label className="check small">
+            <input
+              type="radio"
+              checked={analyzerMode === 'chatgpt'}
+              onChange={() => { setAnalyzerMode('chatgpt'); setShowChatgptBar(true); }}
+            />
+            <span>🔌 ChatGPT Extension <small className="muted">(tuỳ chọn phụ)</small></span>
+          </label>
+          {pendingAntigravityCount > 0 && (
+            <span className="motion-badge" style={{ background: 'rgba(168,85,247,0.88)', color: '#fff' }}>
+              ✨ {pendingAntigravityCount} video chờ /cm
+            </span>
           )}
         </div>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <a className="small-btn primary-outline" href="https://chatgpt.com/" target="_blank" rel="noreferrer">
-            🌐 Mở chatgpt.com
-          </a>
-          <button type="button" className="small-btn" onClick={copyExtPath}>
-            {extCopied ? '✓ Đã copy đường dẫn' : '📋 Copy đường dẫn Extension'}
-          </button>
-          <button type="button" className="small-btn" onClick={() => setShowGuide((v) => !v)}>
-            {showGuide ? '▾ Ẩn hướng dẫn' : '❓ Hướng dẫn nhanh'}
-          </button>
-        </div>
+        <button
+          type="button"
+          className="small-btn"
+          onClick={() => setShowChatgptBar((v) => !v)}
+        >
+          {showChatgptBar || pendingCount > 0 ? '▾ Ẩn ChatGPT Ext' : `▸ ChatGPT Ext${pendingCount ? ` (${pendingCount})` : ''}`}
+        </button>
       </div>
+
+      {(showChatgptBar || pendingCount > 0 || analyzerMode === 'chatgpt') && (
+        <div className="motion-ext-bar" style={{ opacity: 0.92 }}>
+          <div className="small">
+            <b>🔌 ChatGPT Extension:</b>{' '}
+            {pendingCount > 0 ? (
+              <span className="motion-badge pending">⏳ {pendingCount} video đang chờ phân tích</span>
+            ) : (
+              <span className="muted">Không có video chờ phân tích</span>
+            )}
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <a className="small-btn primary-outline" href="https://chatgpt.com/" target="_blank" rel="noreferrer">
+              🌐 Mở chatgpt.com
+            </a>
+            <button type="button" className="small-btn" onClick={copyExtPath}>
+              {extCopied ? '✓ Đã copy đường dẫn' : '📋 Copy đường dẫn Extension'}
+            </button>
+            <button type="button" className="small-btn" onClick={() => setShowGuide((v) => !v)}>
+              {showGuide ? '▾ Ẩn hướng dẫn' : '❓ Hướng dẫn nhanh'}
+            </button>
+          </div>
+        </div>
+      )}
       {showGuide && (
         <div className="motion-guide small muted">
           1. Mở <code>chrome://extensions</code> → bật Developer mode → bấm <b>Load unpacked</b> (hoặc <b>Reload</b> lên bản v1.1.0) thư mục <code>{extPath}</code>.<br />
@@ -585,7 +725,7 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
         />
         <div className="motion-import-actions">
           <button type="button" className="primary small-btn" disabled={busy} onClick={handleImportUrls}>
-            {busy ? '⏳ Đang tải video…' : '📥 Lấy video & đưa vào Extension'}
+            {busy ? '⏳ Đang tải video…' : analyzerMode === 'antigravity' ? '📥 Tải video (phân tích bằng /cm)' : '📥 Lấy video & đưa vào Extension'}
           </button>
           <input
             ref={fileRef}
@@ -680,6 +820,7 @@ export default function VideoMotionLibraryPanel({ gender = 'female', state, refr
               key={m.id}
               motion={m}
               selected={m.id === selectedId}
+              videoEngine={options?.videoEngine || 'flow'}
               onSelect={handleSelect}
               onOpen={() => setDetailId(m.id)}
               onToggleFav={(item) => run(async () => {

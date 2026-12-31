@@ -23,7 +23,7 @@ Skill này để **chính Antigravity** soi từng khung hình của **MỌI ph�
    - **BẮT BUỘC khi `seam` tồn tại (`Part 2`, `Part 3`…):** mở **`seam.seamComparePath`** (lưới 2×3: hàng trên = 3 khung cuối phân cảnh trước `-0.8s | -0.4s | END`, hàng dưới = 3 khung đầu phân cảnh này `0.0s | +0.4s | +0.8s`), kèm `seam.prevEndFramePath` & `seam.currStartFramePath` nếu cần soi kỹ mặt/ví/áo!
    - Mở các ảnh tham chiếu gốc trong `refImages` và `motionSheetPaths` (nếu có).
 
-3. **Chẩn đoán chính xác theo 7 tiêu chí**
+3. **Chẩn đoán chính xác theo 8 tiêu chí**
    1. **Khuôn mặt & vóc dáng KOL 1:1** (không đổi mặt, không bóp dáng).
    2. **Trang phục chính xác** (màu, chất liệu, trơn/hoạ tiết — bắt chặt lỗi tự bịa hoa thêu, lệch cổ/tay/tà).
    3. **Bàn tay & giải phẫu tự nhiên** (đặc biệt lỗi tay kẹp/gập dị dạng, thừa ngón, vén tóc trước khi kéo khoá).
@@ -34,6 +34,9 @@ Skill này để **chính Antigravity** soi từng khung hình của **MỌI ph�
       - So **cỡ khung & headroom** (chống lỗi cuối Part 1 toàn thân → đầu Part 2 zoom sát cắt trán/đầu).
       - So **tính liên tục tư thế, tóc** (búi cao giữ nguyên không tự xõa lại), **đạo cụ** (ví clutch, vòng tay, bông tai không biến mất/tự mọc), **vị trí đứng & ánh sáng/tông màu tủ kính**.
       - Đối chiếu `motionSheetPaths`: nếu video mẫu nối **liền mạch**, ép `0.0s–0.4s` khớp tuyệt đối `startFrame` rồi mới chuyển động; nếu video mẫu có **cú cắt cảnh có chủ đích**, viết rõ **clean hard jump cut** giữ đủ headroom & nhất quán 100% tóc/đồ/phụ kiện/màu sắc.
+   8. **Diễn xuất khuôn mặt & Chống mặt đơ (`Facial Acting & Natural Expression` — bắt buộc):**
+      - Soi xem mặt nhân vật có bị **đơ cứng như tượng sáp**, **cười công nghiệp lặp lại 1 kiểu** suốt video, hay **cười sai tình huống** (VD đang chuốt mascara / cài vòng / cúi nhìn vẫn cười nhìn chằm chằm ống kính) không.
+      - Kiểm tra ánh mắt có thần, có chuyển động đầu/mắt & nhịp chớp mắt tự nhiên khớp từng hành động; nếu đơ thì vá đích danh `Facial acting & gaze` + `Micro-expressions` cho từng mốc giây trong `revisedPrompt`.
 
 4. **Viết `revisedPrompt` (+ `duration` tuỳ chọn) & đẩy chạy lại**
    - Giữ nguyên mọi phần đang làm tốt, vá đích danh lỗi theo mốc giây & điểm nối, tránh từ vi phạm policy.

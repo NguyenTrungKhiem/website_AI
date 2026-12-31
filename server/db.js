@@ -17,6 +17,7 @@ export const DIRS = {
   fbConcepts: path.join(DATA_DIR, 'fb-concepts'),
   exportSlides: path.join(DATA_DIR, 'export-slides'),
   videoMotions: path.join(DATA_DIR, 'video-motions'),
+  bin: path.join(DATA_DIR, 'bin'),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 

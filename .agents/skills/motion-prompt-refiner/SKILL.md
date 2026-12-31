@@ -1,54 +1,69 @@
 ---
 name: motion-prompt-refiner
-description: Use this skill whenever the user runs /cm (e.g. "/cm", "/cm <motionId>", "/cm latest"), or asks Antigravity to review, QA, or rewrite a ChatGPT motion prompt against the original video contact sheet so actions match ~100% and multi-part splitting (<=10s per part) is crisp.
+description: Use this skill whenever the user runs /cm (e.g. "/cm", "/cm pending", "/cm <motionId>", "/cm <tiktok/fb-url>", "/cm nam <url>"), or asks Antigravity to directly analyze a video motion into a Muse-Pro detailed prompt (without ChatGPT) or refine an existing motion prompt against HD contact sheets.
 ---
 
-# Motion Prompt Refiner (`/cm`)
+# Motion Prompt Refiner & Direct Analyzer (`/cm` — Chuẩn Muse Pro)
 
-Skill này giúp **chính Antigravity** kiểm định và viết lại kịch bản chuyển động (`beats`) sau khi Extension ChatGPT Helper phân tích xong, để prompt render trên Google Flow / Muse AI bám sát **~100% từng động tác thật** của video gốc và tự tách gọn theo từng đoạn **≤ 10 giây**.
+Skill này cho phép **chính Antigravity trực tiếp tải video, soi lưới HD `0.5s/khung` (từng tấm `4×3`), và viết kịch bản chuyển động chuẩn điện ảnh cho Muse AI** — **không cần mở ChatGPT**, vẫn giữ tương thích Google Flow.
 
-## Khi nào dùng
-- Người dùng gõ `/cm`, `/cm <motionId>`, `/cm latest`.
-- Người dùng phàn nàn prompt ChatGPT còn chung chung, bỏ sót động tác nhỏ (kéo khóa lưng, búi tóc, đánh phấn, chuốt mascara, đeo bông tai, cài vòng tay, nhấc vạt...).
+## Các cú pháp hỗ trợ
+- `/cm <link TikTok/FB>` (hoặc `/cm nam <link>`): tải video thẳng vào Kho Mẫu, cắt lưới HD `0.5s`, và phân tích từ đầu tới cuối **0% ChatGPT**.
+- `/cm` hoặc `/cm pending`: tìm mẫu đang chờ Antigravity mới nhất trong kho để phân tích ngay.
+- `/cm <motionId>`: soi lại & nâng cấp mẫu đã có lên chuẩn **Muse Pro**.
 
 ## Quy trình thực hiện (bắt buộc đúng thứ tự)
 
-1. **Lấy thông tin & đường dẫn Contact Sheet**
-   ```powershell
-   node scripts/motion-refine-cli.mjs inspect <id|latest>
-   ```
-   - Nếu video dài / có nhiều thao tác tay nhanh chưa rõ trên Contact Sheet mặc định, trích xuất thêm lưới dày `0.5s/khung`:
-   ```powershell
-   node scripts/motion-refine-cli.mjs inspect <id> --extract-fine --step 0.5
-   ```
-   - (Tuỳ chọn) Liệt kê tất cả mẫu trong kho: `node scripts/motion-refine-cli.mjs list`.
+1. **Lấy / Nhập video & cắt lưới HD `4×3` (`0.5s/khung`)**
+   - Nếu người dùng gửi link mới:
+     ```powershell
+     node scripts/motion-refine-cli.mjs import "<url>" --gender female
+     ```
+     (hoặc `--gender male` nếu là video nam)
+   - Nếu phân tích mẫu đang chờ / đã có trong kho:
+     ```powershell
+     node scripts/motion-refine-cli.mjs inspect <id|pending|latest> --extract-fine --step 0.5
+     ```
+   - Liệt kê tất cả mẫu trong kho khi cần: `node scripts/motion-refine-cli.mjs list`.
 
-2. **Soi trực tiếp từng khung hình bằng `read_file`**
-   - Mở TOÀN BỘ file ảnh trong `sheetPaths` (và `fineSheetPath` nếu đã tạo) bằng `read_file`.
-   - Đối chiếu **từng mốc giây** với `beats` thô từ ChatGPT. Ghi nhận mọi động tác bị bỏ sót, gộp ẩu, sai thứ tự, hoặc diễn đạt quá mờ.
+2. **Soi trực tiếp TOÀN BỘ tấm lưới HD bằng `read_file`**
+   - Mở HẾT tất cả đường dẫn trong `fineSheetPaths` (từng tấm `fine-sheet-01.jpg`, `fine-sheet-02.jpg`...) bằng `read_file`.
+   - Đối chiếu chính xác **từng mốc `0.5s`**: điểm cắt cảnh thật (`jump-cut` vs `continuous` vs `match-cut`), cỡ cảnh, góc máy, vị trí đứng trong khung hình, tay trái/phải cầm gì, hướng nhìn, biểu cảm, trạng thái tóc/vải.
 
-3. **Viết lại `beats` chuẩn ~100% (giữ đúng tinh thần trung tính trang phục nhưng CHI TIẾT hành động)**
-   - **GIỮ NGUYÊN mốc giây THẬT** từ `0.0s` đến đúng `durationSec` (KHÔNG nén 16s / 25s / 30s xuống 15.0s).
-   - **CHỈ trung tính hoá loại trang phục gốc** (`áo dài`, `dress`, `skirt`, `jeans` → `the outfit`, `lower side fabric of {OUTFIT}`, `back closure of {OUTFIT}`).
-   - **GIỮ TRỌN 100% hành động tay / đạo cụ / biểu cảm**: kéo khóa lưng từ eo lên gáy, búi tóc cao, cầm hộp phấn cushion dặm má, chuốt mascara, gắn bông tai, cài vòng tay ngọc trai, cầm ví clutch, tựa tay vào tủ kính/lan can, nhấc nhẹ vạt bên hông khoe độ rủ, xoay nghiêng 90° ngoái nhìn.
-   - **Cắt sạch ranh giới beat gần mốc `10.0s` (và `20.0s`)** để `splitMotionIntoParts` tự chia đẹp thành `10s + phần dư` (vd: `16.3s` → `10s + 6s`; `27.4s` → `10s + 10s + 7s`).
-   - **Không lặp boilerplate** kiểu `"Silent, mouth closed, no dialogue, no lip-sync, no text overlay."` ở từng beat (hệ thống tự thêm chung 1 lần ở cuối prompt).
-   - **Xác nhận chính xác bộ cờ tùy chọn**:
-     - `introBaseOutfit`: `false` nếu mặc sẵn sản phẩm từ `0.0s`; `true` nếu mở đầu mặc đồ mặc định/thường rồi biến hình.
-     - `holdProductIntro`: `true` CHỈ KHI mở đầu cầm/giơ sản phẩm rời lên trước khi biến hình.
-     - `startsFromBack`: `true` nếu giây `0.0s` quay lưng về phía máy quay.
-     - `hasBackView`: `true` nếu có cảnh lộ lưng / mặt sau.
-     - `hasBag`: `true` nếu nhân vật có cầm túi/ví clutch trong video.
+3. **Danh sách 8 tiêu chí bắt buộc chuẩn Muse Pro**
+   1. **Mốc giây thật & Chia hồi mượt thông minh (`partPlan` — KHÔNG cắt cứng `10s`):**
+      - Giữ đúng `0.0s → durationSec` và **giữ tách riêng đầy đủ từng nhịp động tác** (KHÔNG gộp bớt nhịp làm mất chi tiết).
+      - **KHÔNG** ép cứng Đoạn 1 = `10s` nếu mật độ nhịp quá dày! Hãy chọn ranh giới cắt tự nhiên theo **mạch truyện / điểm `jump-cut` / đổi cỡ cảnh** (ví dụ: hết hồi chuẩn bị cận gương sang toàn thân).
+      - Bắt buộc xuất mảng **`partPlan`** trong JSON để khai báo từng hồi mượt:
+        ```json
+        "partPlan": [
+          { "labelVi": "Hồi 1: ...", "beatRange": [0, 5], "museDurationSec": 9, "flowDurationSec": 8, "reasonVi": "..." },
+          { "labelVi": "Hồi 2: ...", "beatRange": [5, 13], "museDurationSec": 12, "flowDurationSec": 10, "reasonVi": "..." }
+        ]
+        ```
+      - **Trần thời lượng mỗi đoạn:** Muse AI tối đa **`12s/đoạn`**, Flow tối đa **`10s/đoạn`** — chọn sao cho **mỗi nhịp đều đạt `≥ 1.2s`** (hệ thống tự nắn nhẹ thời lượng các nhịp siêu ngắn `< 1s` lên `≥ 1.2s` mà không gộp nhịp).
+   2. **`transition` rõ ràng trên từng beat:** `'continuous'` | `'jump-cut'` | `'match-cut'` (giúp Muse AI cắt cảnh dứt khoát thay vì tự zoom trượt giả).
+   3. **`framing` + `inSceneFramingEn`:** tả rõ cỡ cảnh/góc máy ở từng beat, VÀ điền **`inSceneFramingEn`** ở cấp motion (độ cao camera, khoảng cách, tỉ lệ người trong khung 9:16, vị trí trái/giữa/phải, điểm cắt chân/đùi/toàn thân) để bước ghép ảnh KOL vào bối cảnh **khớp góc quay video gốc**.
+   4. **`handsProps`:** tách rõ tay trái làm gì, tay phải làm gì, cầm đạo cụ gì & cầm ở đâu.
+   5. **Diễn xuất khuôn mặt & Vi biểu cảm — Chống mặt đơ (BẮT BUỘC):**
+      - **Luật vàng:** CẤM lặp lại cùng 1 kiểu *"soft smile"* qua quá 2 beat liên tiếp!
+      - Phải có **`facialActingArcEn`** ở cấp motion (đường dây cảm xúc xuyên suốt cả video).
+      - Trên từng beat thấy mặt, PHẢI điền rõ **`facialArc`** (trạng thái cảm xúc khớp hành động: tập trung tự nhiên/môi thả lỏng khi kéo khoá, búi tóc, dặm cushion, chuốt mascara, cài vòng tay → cười duyên/e ấp khi cài bông tai → ánh mắt ấm áp tự tin khi cầm ví nhìn máy / liếc qua vai) VÀ **`microExpressions`** (chớp mắt tự nhiên, độ thư giãn chân mày, khóe môi, độ ngẩng cằm, nghiêng đầu).
+      - Chụp quay lưng hoặc cận thân cắt ngang cổ thì ghi rõ không thấy mặt.
+   6. **`hairFabricPhysics`:** trạng thái tóc (gọn sau vai tránh che mặt trước, hay lúc búi tóc cao) & độ rủ/bề mặt vải (không tự bịa hoa văn trên vải trơn).
+   7. **`pacing`:** nhịp độ rõ ràng (`calm unhurried motion`, `steady poised turn`, `relaxed natural pace`).
+   8. **`museDirectivesEn` + `seamNotes` + `bestBackgroundSec`:** ghi rõ các lưu ý chống lỗi riêng cho Muse AI (giữ tóc nhất quán sau khi búi, không khói bụi phấn giả, **giữ 1:1 vóc dáng thật của người mẫu**), ghi neo nối `seamNotes` (cuối Part 1 → đầu Part 2), và chọn mốc `bestBackgroundSec` thoáng/dễ xoá người nhất.
+   - **Trung tính hoá tên loại trang phục gốc** (`áo dài`, `dress`, `skirt` → `{OUTFIT}`, `back closure of {OUTFIT}`, `lower side fabric of {OUTFIT}`), **nhưng giữ 100% hành động tay & đạo cụ thật**.
+   - **KHÔNG** lặp boilerplate `"Silent, mouth closed, no dialogue..."` ở từng beat.
 
-4. **Lưu file JSON tạm & đẩy vào Video Studio**
-   - Ghi JSON đã tối ưu vào `<ArtifactDirectory>/scratch/motion-<id>-refined.json` với các trường:
-     `title`, `summaryVi`, `vibe`, `settingType`, `hasBackView`, `hasBag`, `introBaseOutfit`, `holdProductIntro`, `startsFromBack`, `cameraStyle`, `backgroundDescriptionEn`, `beats`, `refinedBy: "Antigravity"`.
-   - Áp dụng trực tiếp lên server đang chạy:
-   ```powershell
-   node scripts/motion-refine-cli.mjs apply <id> <path-to-json>
-   ```
+4. **Lưu JSON & áp dụng trực tiếp lên Video Studio (`analysisStatus` tự chuyển `'done'`)**
+   - Ghi JSON vào `<ArtifactDirectory>/scratch/motion-<id>-musepro.json` gồm:
+     `title`, `summaryVi`, `vibe`, `settingType`, `bestBackgroundSec`, `hasBackView`, `hasBag`, `introBaseOutfit`, `holdProductIntro`, `startsFromBack`, `cameraStyle`, `backgroundDescriptionEn`, `inSceneFramingEn`, `facialActingArcEn`, `museDirectivesEn`, `seamNotes`, `partPlan`, `beats` (mỗi beat có `transition`, `framing`, `handsProps`, `facialArc`, `gazeExpression`, `microExpressions`, `hairFabricPhysics`, `pacing`).
+   - Đẩy thẳng vào Video Studio:
+     ```powershell
+     node scripts/motion-refine-cli.mjs apply <id> <path-to-json>
+     ```
 
 5. **Báo cáo ngắn gọn bằng tiếng Việt**
-   - So sánh **Trước (ChatGPT)** vs **Sau (Antigravity)**: liệt kê các động tác đã được bổ sung/làm nét.
-   - Hiển thị **kế hoạch tự tách đoạn ≤10s** (`splitSummary`, vd: `Đoạn 1: 10s (8 nhịp) | Đoạn 2: 6s (6 nhịp)`).
-   - Nhắc người dùng làm mới tab kho mẫu hoặc chọn lại chuyển động để thấy badge `✨ Antigravity ✓`.
+   - Tóm tắt các nhịp chính + `inSceneFramingEn` + `seamNotes` + kế hoạch chia hồi mượt (`museSplitSummary` ≤12s/đoạn và `flowSplitSummary` ≤10s/đoạn, nêu rõ `minBeatSecActual`).
+   - Nhắc người dùng làm mới tab Kho Chuyển Động để thấy badge **`✨ Antigravity · Muse Pro`** và nút **Xem trước Prompt gửi Muse AI**.
